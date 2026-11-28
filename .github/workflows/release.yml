@@ -1,4 +1,4 @@
-name: Release Menu Stutter Fix
+name: Release Dice Have No Eyes Ultrasigma's Unnoficial Patch
 
 on:
   push:
@@ -8,7 +8,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: menu-stutter-fix-release
+  group: ultrasigmas-unnoficial-patch-release
   queue: max
 
 jobs:
@@ -27,8 +27,8 @@ jobs:
       - name: Build the install ZIP
         shell: bash
         run: |
-          git cat-file -e "$GITHUB_SHA:src/sync_scoreboards.lua"
-          git archive --format=zip --output="$RUNNER_TEMP/Menu-Stutter-Fix-$VERSION.zip" "$GITHUB_SHA" src/
+          git cat-file -e "$GITHUB_SHA:src/display.lua"
+          git archive --format=zip --output="$RUNNER_TEMP/Dice-Have-No-Eyes-Ultrasigmas-Unnoficial-Patch-$VERSION.zip" "$GITHUB_SHA" src/
 
       - name: Publish the GitHub release
         shell: bash
@@ -36,8 +36,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          archive="$RUNNER_TEMP/Menu-Stutter-Fix-$VERSION.zip"
-          notes="$RUNNER_TEMP/menu-stutter-fix-release.md"
+          archive="$RUNNER_TEMP/Dice-Have-No-Eyes-Ultrasigmas-Unnoficial-Patch-$VERSION.zip"
+          notes="$RUNNER_TEMP/ultrasigmas-unnoficial-patch-release.md"
 
           tagged_commit=$(git rev-parse --quiet --verify "refs/tags/$VERSION^{commit}" || true)
           if [[ -n "$tagged_commit" && "$tagged_commit" != "$GITHUB_SHA" ]]; then
@@ -67,4 +67,4 @@ jobs:
           } > "$notes"
 
           gh release create "$VERSION" "$archive" --target "$GITHUB_SHA" \
-            --title "Menu Stutter Fix $VERSION" --notes-file "$notes"
+            --title "Dice Have No Eyes Ultrasigma's Unnoficial Patch $VERSION" --notes-file "$notes"

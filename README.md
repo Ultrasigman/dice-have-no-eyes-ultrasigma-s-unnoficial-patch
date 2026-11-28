@@ -1,14 +1,16 @@
-# Menu Stutter Fix
+# dice-have-no-eyes-ultrasigma's-unnoficial-patch
 
-Removes the main-menu hitch caused by processing every entry in the Steam `LUCK` leaderboard on each visit in Dice Have No Eyes. The menu still syncs personal results and the other leaderboards. Opening **Scoreboards** still fetches the full table for the luck average and percentile.
+An unofficial patch for Dice Have No Eyes build `2026.11.27-76d72f4`.
 
-Compatible with game build `2026.11.27-76d72f4`. Other builds use the game's original module.
+- Skip the full Steam `LUCK` leaderboard download in the main menu. Personal results and other leaderboards still sync.
+- On the Scoreboards screen, fetch luck data in pages and skip player-name lookups for this hidden board. The luck average and percentile still use the full set of scores. The full sync can take several seconds when opening Scoreboards.
+- Schedule fixed updates using the time remaining to the next tick and restore the saved VSync setting at launch.
 
 ## Install
 
-Close the game. Download `Menu-Stutter-Fix-v*.zip` from **Releases** and extract it into your game save folder. For manual installation, place [sync_scoreboards.lua](src/sync_scoreboards.lua) at `src/sync_scoreboards.lua` inside that folder.
+Close the game. If upgrading from **Menu Stutter Fix**, remove its `src/sync_scoreboards.lua` from the save folder. If you disabled it with Mod Manager, remove the old entry there as well. Download `Dice-Have-No-Eyes-Ultrasigmas-Unnoficial-Patch-v*.zip` from **Releases** and extract it into the save folder. For manual installation, copy [display.lua](src/display.lua) to `src/display.lua` inside that folder.
 
 - **Windows** `%APPDATA%\dice_have_no_eyes\`
 - **Steam Deck / Proton** `steamapps/compatdata/4535880/pfx/drive_c/users/steamuser/AppData/Roaming/dice_have_no_eyes/` in your Steam library
 
-To uninstall, close the game and remove `src/sync_scoreboards.lua` from the save folder.
+Remove `src/display.lua` from the save folder while the game is closed to uninstall. Unsupported game builds use the original display module.
