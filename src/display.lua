@@ -107,6 +107,9 @@ local function patch_display(source)
 		self._font_cache_type = self.font_type
 	end]])
 
+	source = patch_once(source, "size = size * (font_cfg.size_adjust or 1)",
+		"size = math.floor(size * (font_cfg.size_adjust or 1))")
+
 	local allocate_canvases = "\t--canvases\n\tlocal function screen_cv()"
 	source = patch_once(source, allocate_canvases, [[
 	-- The window can change size without changing the render targets.
@@ -629,6 +632,130 @@ local function install_scoreboard_screen()
 	package.preload[name] = function() return view(scoreboard_cache) end
 end
 
+local star_budgets = setmetatable({}, {__mode = "k"})
+
+local function take_star_effect(kernel, kind, limit)
+	local frame = TIME()
+	local budget = star_budgets[kernel]
+	if not budget then
+		budget = {}
+		star_budgets[kernel] = budget
+	end
+	if budget.frame ~= frame then
+		budget.frame, budget.pink, budget.gold, budget.spawn = frame, 0, 0, 0
+	end
+	local used = budget[kind]
+	if used >= limit then return false end
+	budget[kind] = used + 1
+	return true
+end
+
+local function patch_pickup(source)
+	source = "local take_star_effect = ...\nlocal star_spawn_voice\n" .. source
+	local image = "\tlocal img = args.image\n"
+	source = patch_once(source, image, image .. [[
+	local gold_star = img == assets.star_gold
+	local is_star = gold_star or img == assets.star
+]])
+
+	local collect = assert(source:match("(\t\t\tlocal now = TIME%(%).-\n)\t\t\tself:hop%(100%)"))
+	local change_frame = "\t\t\tsprite.frame:sset(2, 0)\n"
+	local effects = patch_once(collect, "\n" .. change_frame .. "\n", "\n")
+	effects = ("\n" .. effects):gsub("\n(\t)", "\n\t%1"):sub(2)
+	source = patch_once(source, collect, change_frame .. [[
+			-- TIME is shared by all fixed updates in one frame.
+			if not is_star or take_star_effect(k, gold_star and "gold" or "pink", gold_star and 1 or 4) then
+]] .. effects .. [[
+			else
+				self.pulse_scale = 1
+			end
+]])
+
+	local spawn_audio = [[if not audio_files["star_spawn"].source:isPlaying() then
+		audio:play_now("star_spawn", nil, true)
+	end
+	audio:play_now(table.pick_random({"star_pickup_1", "star_pickup_2", "star_pickup_3", "star_pickup_4"}))]]
+	return patch_once(source, spawn_audio, [[if is_star then
+		if not star_spawn_voice or not star_spawn_voice:isPlaying() then
+			star_spawn_voice = audio:play_now("star_spawn", nil, true)
+		end
+	elseif not audio_files["star_spawn"].source:isPlaying() then
+		audio:play_now("star_spawn", nil, true)
+	end
+	if not is_star or take_star_effect(k, "spawn", 4) then
+		audio:play_now(table.pick_random({"star_pickup_1", "star_pickup_2", "star_pickup_3", "star_pickup_4"}))
+	end]])
+end
+
+local function install_pickup_effects()
+	local name, path = "src.entities.pickup", "src/entities/pickup.lua"
+	assert(not package.loaded[name] and not package.preload[name], name .. " is already registered")
+	assert_no_file_override(path)
+	local pickup = compile(patch_pickup(game_source(path)), path)
+	package.preload[name] = function() return pickup(take_star_effect) end
+end
+
+local function bind_tape_worm(kernel, node)
+	local active = 0
+	local max_active, per_feed = 32, 24
+	local function release()
+		active = active - 1
+	end
+	local function decorative() end
+	function node:do_unlock()
+		if not SAVE:try_take_stars(self.cost) or not SAVE:try_take_gold_stars(self.gold_cost) then return end
+		SAVE:add_stars(self.args.stars)
+		local count = math.min(per_feed, max_active - active)
+		if count == 0 then return end
+
+		-- Reserve slots before scheduling so repeated feeds share the same limit.
+		active = active + count
+		kernel.systems.async:call(function()
+			local star = require("src.entities.star")
+			for _ = 1, count do
+				local effect = star(kernel, {
+					pos = kernel.camera:ui_to_world(self.pos),
+					on_collect = decorative,
+				})
+				effect:add({removed = release})
+				async.stall()
+			end
+		end)
+	end
+end
+
+local function install_tape_worm()
+	local name, path = "src.states.unlock", "src/states/unlock.lua"
+	assert(not package.loaded[name] and not package.preload[name], name .. " is already registered")
+	local fs = love.filesystem
+	if fs.getRealDirectory(path) ~= fs.getSource() then
+		local prefix = assert(fs.read(path, 96))
+		assert(prefix:match("^[^\r\n]+") == "-- Mod Name: Star Guts Pool", path .. " has another override")
+	end
+	local load_screen = assert(fs.load(path))
+	package.preload[name] = function(...)
+		local state = load_screen(...)
+		local update = state.update
+		local checked_kernel
+		function state:update(dt)
+			local kernel = self.k
+			if kernel and kernel ~= checked_kernel then
+				for _, node in kernel.systems.ui.all:ipairs() do
+					if node.key == "tape_worm" then
+						checked_kernel = kernel
+						if node.cost == 0 and node.gold_cost == 1 and node.args and node.args.stars == 500 then
+							bind_tape_worm(kernel, node)
+						end
+						break
+					end
+				end
+			end
+			return update(self, dt)
+		end
+		return state
+	end
+end
+
 local function prepare(stock_display)
 	local loop_path = "lib/soup/main_loop.lua"
 	local boards_path = "src/sync_scoreboards.lua"
@@ -658,6 +785,14 @@ if BUILD_ID == supported_build then
 		local scoreboard_ok, scoreboard_error = pcall(install_scoreboard_screen)
 		if not scoreboard_ok then
 			print("Scoreboards screen fixes unavailable: " .. tostring(scoreboard_error))
+		end
+		local pickup_ok, pickup_error = pcall(install_pickup_effects)
+		if not pickup_ok then
+			print("Star pickup fixes unavailable: " .. tostring(pickup_error))
+		end
+		local worm_ok, worm_error = pcall(install_tape_worm)
+		if not worm_ok then
+			print("Tape Worm fix unavailable: " .. tostring(worm_error))
 		end
 		print("Ultrasigma's Unnoficial Patch enabled for " .. BUILD_ID)
 		return display(...)

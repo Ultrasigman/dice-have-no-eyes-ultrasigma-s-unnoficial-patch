@@ -7,6 +7,7 @@ An unofficial patch for Dice Have No Eyes build `2026.11.27-76d72f4`.
 - Show saved Scoreboards immediately and refresh in the background. A failed refresh keeps the last valid rows and luck statistics. The back button and table navigation work during refresh.
 - Schedule fixed updates using the time remaining to the next tick and restore the saved VSync setting at launch.
 - Reuse render targets and cached fonts when resizing the window or toggling VSync at the same internal resolution and UI scale.
+- Reuse the actual pixel sizes of animated fonts, and cap star pickup effects per frame. Tape Worm still trades one gold star for 500 pink stars and shares a cap of 32 decorative pickups across repeated feeds. This also works with Star Guts Pool.
 - Enable **Skip Greed Intro** under **Options → Accessibility** to go straight to the main menu on future launches after completing the original intro. The option defaults to off. Greed Intro remains playable from its Scoreboards page.
 
 ## Install
