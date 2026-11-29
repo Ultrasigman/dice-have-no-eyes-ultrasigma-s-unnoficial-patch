@@ -7,6 +7,7 @@ An unofficial patch for Dice Have No Eyes build `2026.11.27-76d72f4`.
 - Keep Scoreboards loading until each leaderboard lookup has queued its score requests and those requests have finished.
 - Schedule fixed updates using the time remaining to the next tick and restore the saved VSync setting at launch.
 - Reuse render targets and cached fonts when resizing the window or toggling VSync at the same internal resolution and UI scale.
+- Enable **Skip Greed Intro** under **Options → Accessibility** to go straight to the main menu on future launches after completing the original intro. The option defaults to off. Greed Intro remains playable from its Scoreboards page.
 
 ## Install
 

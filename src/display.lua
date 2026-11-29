@@ -223,6 +223,57 @@ local function patch_scoreboards(source)
 		'or (board.steam_id == "LUCK" and "" or (STEAM.friends.getFriendPersonaName(v.steamIDUser) or ""):lower()),')
 end
 
+local function install_greed_option()
+	local fs = love.filesystem
+	local options_name, options_path = "src.states.options", "src/states/options.lua"
+	local intro_name, intro_path = "src.states.intro_greed", "src/states/intro_greed.lua"
+	for _, name in ipairs({options_name, intro_name}) do
+		assert(not package.loaded[name] and not package.preload[name], name .. " is already registered")
+	end
+
+	local read = fs.read
+	local marker = '\tlocal are_you_sure = require("src.are_you_sure")(state.k)'
+	local options_source = patch_once((assert(read(options_path)):gsub("\r\n", "\n")), marker, [[
+	add_button({
+		label = function()
+			return require("locale").get_code() == "ru" and "Пропуск Greed Intro" or "Skip Greed Intro"
+		end,
+		value = function()
+			return TS(SAVE.accessibility.ultrasigma_skip_greed_intro == true and "yes" or "no")
+		end,
+		click = function()
+			SAVE.accessibility.ultrasigma_skip_greed_intro = SAVE.accessibility.ultrasigma_skip_greed_intro ~= true
+		end,
+	})
+
+]] .. marker)
+	local options = compile(options_source, options_path)
+	local intro = compile(assert(read(intro_path)), intro_path)
+	local function load_intro(...)
+		local state = intro(...)
+		local enter = state.enter
+		function state:enter(machine, ...)
+			if machine and machine.prev_state_name == "(none)" and not self.return_state
+				and SAVE:has_unlock("intro_success") and SAVE.accessibility.ultrasigma_skip_greed_intro == true
+			then
+				return "title"
+			end
+			return enter(self, machine, ...)
+		end
+		return state
+	end
+
+	-- Animation Speed compiles the options source itself. Keep its changes layered on ours.
+	function fs.read(path, ...)
+		if path == options_path and select("#", ...) == 0 then return options_source, #options_source end
+		return read(path, ...)
+	end
+	table.insert(package.loaders, 2, function(name)
+		if name == options_name then return options end
+		if name == intro_name then return load_intro end
+	end)
+end
+
 local function prepare(stock_display)
 	local loop_path = "lib/soup/main_loop.lua"
 	local boards_path = "src/sync_scoreboards.lua"
@@ -250,6 +301,10 @@ if BUILD_ID == supported_build then
 		package.loaded["lib.soup.main_loop"] = loop
 		package.preload["src.sync_scoreboards"] = function()
 			return boards(download_global)
+		end
+		local option_ok, option_error = pcall(install_greed_option)
+		if not option_ok then
+			print("Skip Greed Intro option unavailable: " .. tostring(option_error))
 		end
 		print("Ultrasigma's Unnoficial Patch enabled for " .. BUILD_ID)
 		return display(...)
