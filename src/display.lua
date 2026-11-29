@@ -837,6 +837,15 @@ local function patch_run_coins(source)
 			center_roll = true,
 			cycle = args.special and args.special.cycle,
 			impatient = args.special and args.special.impatient,]])
+	local radii = [[
+					local a_rad = a.coin and coin_rad or dice_rad
+					local b_rad = b.coin and coin_rad or dice_rad]]
+	source = patch_once(source, radii, radii .. [[
+					-- Keep each coin's center outside its neighbor's click radius.
+					if a.coin and b.coin and not (a._merging or b._merging) then
+						a_rad = a.coin.value == 5 and 20 or 17
+						b_rad = b.coin.value == 5 and 20 or 17
+					end]])
 	local restore = "\t\t\t--set side if not-null"
 	return patch_once(source, restore, [[
 			if v.coin and e.dice.cycle and v.hp and v.max_hp then
