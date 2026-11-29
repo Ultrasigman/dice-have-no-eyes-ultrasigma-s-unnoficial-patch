@@ -756,6 +756,121 @@ local function install_tape_worm()
 	end
 end
 
+local function patch_shop_coins(source)
+	local sprite = '\t\t\tlocal s = e:add_from_system("sprite", coin.sprite)'
+	source = patch_once(source, sprite, sprite .. [[
+			if args.ref and args.ref.dice.ghost then
+				s.colour = args.ref.sprite.colour
+				s.uniforms.ghost_wavy = 1
+			end]])
+	source = patch_once(source, "special_ref = self.dice and self.dice.ref,",
+		"special_ref = self.dice and self.dice.ref or self.coin and self.coin.ref,")
+
+	local first = "\t\t\t\t\tlocal limit = math.abs(ui_money.total_money) + 5"
+	local after = "\n\t\t\t\tend\n\t\t\t\treturn false\n\t\t\tend\n\n\t\t\treturn true"
+	local start = assert(source:find(first, 1, true), "shop payment start changed")
+	local finish = assert(source:find(after, start, true), "shop payment end changed")
+	return patch_once(source, source:sub(start, finish - 1), [[
+					if need_to_pay > 0 then
+						local effect_counts = {}
+						for _, coin in ipairs(our_coins) do
+							local die = coin.coin.ref and coin.coin.ref.dice or coin.coin.config
+							local count = (die.cycle and 1 or 0) + (die.impatient and 1 or 0)
+								+ (die.ghost and 1 or 0) + ((die.score_times or 1) > 1 and 1 or 0)
+							for side, effect in ipairs(die.side_effects or {}) do
+								if effect ~= "none" and (side ~= 1 or effect ~= "bust") then
+									count = count + 1
+								end
+							end
+							effect_counts[coin] = count
+						end
+						our_coins:stable_sort(function(a, b)
+							if effect_counts[a] == effect_counts[b] then return a.cost < b.cost end
+								return effect_counts[a] < effect_counts[b]
+						end)
+
+						local chosen_count = 0
+						for _, coin in ipairs(our_coins) do
+							if need_to_pay <= 0 then break end
+							need_to_pay = need_to_pay - coin.cost
+							chosen_count = chosen_count + 1
+						end
+						-- Drop any redundant coins, starting with the most effects.
+						for i = chosen_count, 1, -1 do
+							local coin = our_coins[i]
+							if need_to_pay + coin.cost <= 0 then
+								need_to_pay = need_to_pay + coin.cost
+							else
+								coin.swap_sides = true
+							end
+						end
+					end
+
+					-- Take change from the shop's side, without reversing a pending payment.
+					while need_to_pay < 0 do
+						local chosen = shop_coins:find_match(function(coin)
+							return coin.cost > 1 and coin.cost <= -need_to_pay
+						end) or shop_coins:find_match(function(coin) return coin.cost == 1 end)
+						if not chosen then break end
+						chosen.swap_sides = true
+						need_to_pay = need_to_pay + chosen.cost
+						shop_coins:remove_value(chosen)
+					end]])
+end
+
+local function patch_coin_peek(source)
+	local sides = "\t\t\t\tside_values = {1, is_five and 5 or 2},"
+	local config = "\t\t\tlocal cfg = button.coin.config"
+	source = patch_once(source, config, config .. "\n\t\t\tlocal die = button.coin.ref and button.coin.ref.dice")
+	return patch_once(source, sides, [[
+				cycle = die and die.cycle,
+				impatient = die and die.impatient,
+				ghost = die and die.ghost,
+				score_times = die and die.score_times,
+				hp = die and die.cycle and die.hp,
+]] .. sides)
+end
+
+local function patch_run_coins(source)
+	local args = "\t\t\tpos = args.pos or self:coin_spawn_pos(),"
+	source = patch_once(source, args, args .. [[
+			center_roll = true,
+			cycle = args.special and args.special.cycle,
+			impatient = args.special and args.special.impatient,]])
+	local restore = "\t\t\t--set side if not-null"
+	return patch_once(source, restore, [[
+			if v.coin and e.dice.cycle and v.hp and v.max_hp then
+				e.dice.hp, e.dice.max_hp = v.hp, v.max_hp
+				e.dice_cycle_effect.done_hp = true
+			end
+]] .. restore)
+end
+
+local function install_coin_fixes()
+	local fs = love.filesystem
+	local read = fs.read
+	local sources, loaders = {}, {}
+	for name, patch in pairs({
+		["src.entities.shop"] = patch_shop_coins,
+		["src.entities.dice_peek"] = patch_coin_peek,
+		["src.states.game"] = patch_run_coins,
+	}) do
+		assert(not package.loaded[name] and not package.preload[name], name .. " is already registered")
+		local path = name:gsub("%.", "/") .. ".lua"
+		local source = patch((assert(read(path)):gsub("\r\n", "\n")))
+		sources[path] = source
+		loaders[name] = compile(source, path)
+	end
+
+	-- Custom Dice reads these sources before registering its own loaders.
+	function fs.read(path, ...)
+		local source = sources[path]
+		if source and select("#", ...) == 0 then return source, #source end
+		return read(path, ...)
+	end
+	table.insert(package.loaders, 2, function(name) return loaders[name] end)
+end
+
 local function prepare(stock_display)
 	local loop_path = "lib/soup/main_loop.lua"
 	local boards_path = "src/sync_scoreboards.lua"
@@ -793,6 +908,10 @@ if BUILD_ID == supported_build then
 		local worm_ok, worm_error = pcall(install_tape_worm)
 		if not worm_ok then
 			print("Tape Worm fix unavailable: " .. tostring(worm_error))
+		end
+		local coin_ok, coin_error = pcall(install_coin_fixes)
+		if not coin_ok then
+			print("Coin fixes unavailable: " .. tostring(coin_error))
 		end
 		print("Ultrasigma's Unnoficial Patch enabled for " .. BUILD_ID)
 		return display(...)
