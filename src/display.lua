@@ -1,4 +1,4 @@
--- dice-have-no-eyes-ultrasigma's-unnoficial-patch.
+-- Mod Name: Ultrasigma's Unnoficial Patch
 local supported_build = "2026.11.27-76d72f4"
 local display_path = "src/display.lua"
 
