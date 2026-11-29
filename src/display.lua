@@ -137,21 +137,24 @@ local function patch_main_loop(source)
 	return patch_once(source, "\t\t\tlocal start_of_loop = love.timer.getTime()\n", "")
 end
 
-local function download_global(kernel, board, handle, count, receive)
+local function download_global(kernel, board, handle, count, cancelled, receive)
 	local user_stats = STEAM.userStats
-	if board.steam_id ~= "LUCK" or not board.fetch_all_data or count <= 0 then
+	if board.steam_id ~= "LUCK" or not board.fetch_all_data then
 		return user_stats.downloadLeaderboardEntries(handle, "Global", 1, count, receive)
 	end
+	if count <= 0 then return receive({}, false) end
 
 	-- LuaSteam assembles each page inside RunCallbacks on the main thread.
 	local page_size, concurrent_pages = 128, 3
 	kernel.systems.async:call(function()
 		for attempt = 1, 2 do
+			if cancelled() then return end
 			local total = attempt == 1 and count or user_stats.getLeaderboardEntryCount(handle)
 			local entries, players = {}, {}
 			local failed = total <= 0
 			local batch_size = page_size * concurrent_pages
 			for batch_first = 1, total, batch_size do
+				if cancelled() then return end
 				local pages, pending = {}, 0
 				local batch_last = math.min(batch_first + batch_size - 1, total)
 				for first = batch_first, batch_last, page_size do
@@ -160,12 +163,14 @@ local function download_global(kernel, board, handle, count, receive)
 					pages[#pages + 1] = page
 					pending = pending + 1
 					user_stats.downloadLeaderboardEntries(handle, "Global", first, last, function(data, err)
+						if cancelled() then return end
 						page.rows = not err and data
 						pending = pending - 1
 					end)
 				end
 				local deadline = love.timer.getTime() + 8
-				while pending > 0 and love.timer.getTime() < deadline do async.stall() end
+				while pending > 0 and not cancelled() and love.timer.getTime() < deadline do async.stall() end
+				if cancelled() then return end
 				if pending > 0 then
 					failed = true
 					break
@@ -200,6 +205,9 @@ end
 
 local function patch_scoreboards(source)
 	source = "local download_global = ...\n" .. source
+	source = patch_once(source, "local function sync_scoreboards(k, callback)\n", [[local function sync_scoreboards(k, callback, cancelled)
+	cancelled = cancelled or function() return false end
+]])
 	local steam_guard = "\tif DELAY_STEAM then return false end\n"
 	source = patch_once(source, steam_guard, steam_guard
 		.. '\tlocal syncing_title = game_state:in_state("title")\n')
@@ -209,18 +217,92 @@ local function patch_scoreboards(source)
 	local indent = "\t\t\t\t\t"
 	source = patch_once(source, find_done .. "\n" .. indent .. find_error,
 		find_error .. "\n" .. indent .. "\t" .. find_done)
+	for _, marker in ipairs({
+		"\t\t\tlocal steam_entry_override_just_you = nil",
+		"\t\t\t\tk.systems.async:call(function()",
+		indent .. "local score = board.formula()",
+		indent .. 'print("requesting personal entry for", board.steam_id)',
+	}) do
+		local tabs = marker:match("^\t+")
+		source = patch_once(source, marker, tabs .. "if cancelled() then return end\n" .. marker)
+	end
 
 	local request = '\n\t\t\t\t\tprint("requesting best entries for", board.steam_id)'
 	source = patch_once(source, request,
-		"\n" .. indent .. "-- Keep the find task pending across both yields while it queues requests."
+		"\n" .. indent .. "if cancelled() then return end"
+		.. "\n" .. indent .. "-- Keep the find task pending across both yields while it queues requests."
 		.. "\n" .. indent .. find_done
 		.. '\n' .. indent .. 'if syncing_title and board.steam_id == "LUCK" then return end' .. request)
 	source = patch_once(source,
 		'STEAM.userStats.downloadLeaderboardEntries(data.steamLeaderboard, "Global", 1, get_count, function(data, err)',
-		"download_global(k, board, data.steamLeaderboard, get_count, function(data, err)")
+		"download_global(k, board, data.steamLeaderboard, get_count, cancelled, function(data, err)")
+	local guarded
+	source, guarded = source:gsub("if err or not data then", "if cancelled() then return end\n" .. indent .. "\tif err or not data then")
+	assert(guarded == 2, "game download callbacks changed")
+	source = patch_once(source, [[while waiting_count ~= waiting_done do
+			async.stall()
+		end
+		if callback then]], [[while not cancelled() and waiting_count ~= waiting_done do
+			async.stall()
+		end
+		if callback and not cancelled() then]])
 	return patch_once(source,
 		'or (STEAM.friends.getFriendPersonaName(v.steamIDUser) or ""):lower(),',
 		'or (board.steam_id == "LUCK" and "" or (STEAM.friends.getFriendPersonaName(v.steamIDUser) or ""):lower()),')
+end
+
+local function patch_scoreboard_screen(source)
+	local back_start = "\t\t--then make the ui\n"
+	local back = assert(source:match("\t\t%-%-then make the ui\n(.-)\n\n\t\tlocal board_pos = "))
+	source = patch_once(source, back_start .. back .. "\n\n", "")
+	back = ("\n" .. back):gsub("\n\t", "\n"):sub(2)
+	back = patch_once(back, 'state.target = "title"', [[if leaving then return end
+			leaving = true
+			state.target = "title"]])
+
+	local reset = "\tstate.target = false\n\tstate.transition = false\n"
+	source = patch_once(source, "\n" .. reset, "")
+	local enter = "function state:enter()\n"
+	source = patch_once(source, enter, enter .. reset)
+
+	local sync = 'require("src.sync_scoreboards")(self.k, function(page_config)'
+	source = patch_once(source, "\t" .. sync, [[
+	local kernel = self.k
+	local leaving = false
+	local function cancelled()
+		return leaving or self.k ~= kernel or not game_state:in_state("scoreboard")
+	end
+]] .. back .. "\n\n\t" .. sync .. "\n\t\tif cancelled() then return end")
+	source = patch_once(source, "\tend)\nend\n\nfunction state:update(dt)",
+		"\tend, cancelled)\nend\n\nfunction state:update(dt)")
+
+	local average = [[if #raw_luck > 0 then
+			page_config.luck.average = raw_luck:mean()
+		end]]
+	source = patch_once(source, average, "page_config.luck.average = #raw_luck > 0 and raw_luck:mean() or nil")
+	local percentile = [[if you_idx and #raw_luck > 0 then
+			page_config.luck.percentile = (you_idx / #raw_luck)
+		else
+			page_config.luck.percentile = 0.5
+		end]]
+	source = patch_once(source, percentile, [[page_config.luck.percentile = nil
+		if you_idx and you_idx >= 1 and you_idx <= #raw_luck then
+			page_config.luck.percentile = you_idx / #raw_luck
+		end]])
+
+	local condition = "if luck.rolls > 100 then"
+	source = patch_once(source, condition, [[local russian = require("locale").get_code() == "ru"
+				if luck.rolls > 100 and luck.percentile then]])
+	local low_rolls = [[else
+					display:print_shadowed(
+						TS("need more rolls"),]]
+	source = patch_once(source, low_rolls, [[elseif luck.rolls > 100 then
+					lg.setColor(1, 1, 1, 0.7)
+					display:print_shadowed(russian and "Данные недоступны" or "Data unavailable", 0, 0, w, "center")
+					lg.translate(0, 50)
+				]] .. low_rolls)
+	return patch_once(source, '("%0.1f%%"):format(luck.average * 100)',
+		'luck.average and ("%0.1f%%"):format(luck.average * 100) or (russian and "Недоступно" or "Unavailable")')
 end
 
 local function install_greed_option()
@@ -274,19 +356,28 @@ local function install_greed_option()
 	end)
 end
 
+local function assert_no_file_override(path)
+	local override = io.open(love.filesystem.getSaveDirectory() .. "/" .. path, "rb")
+	if override then
+		override:close()
+		error(path .. " already has a save-directory override")
+	end
+end
+
+local function install_scoreboard_screen()
+	local name, path = "src.states.scoreboard", "src/states/scoreboard.lua"
+	assert(not package.loaded[name] and not package.preload[name], name .. " is already registered")
+	assert_no_file_override(path)
+	package.preload[name] = compile(patch_scoreboard_screen(game_source(path)), path)
+end
+
 local function prepare(stock_display)
 	local loop_path = "lib/soup/main_loop.lua"
 	local boards_path = "src/sync_scoreboards.lua"
 	assert(not package.loaded["src.sync_scoreboards"] and not package.preload["src.sync_scoreboards"],
 		"the scoreboard module is already loaded")
-	local save_directory = love.filesystem.getSaveDirectory()
-	for _, path in ipairs({loop_path, boards_path}) do
-		local override = io.open(save_directory .. "/" .. path, "rb")
-		if override then
-			override:close()
-			error(path .. " already has a save-directory override")
-		end
-	end
+	assert_no_file_override(loop_path)
+	assert_no_file_override(boards_path)
 	local display = compile(patch_display(stock_display), display_path)
 	local loop = compile(patch_main_loop(game_source(loop_path)), loop_path)
 	local boards = compile(patch_scoreboards(game_source(boards_path)), boards_path)
@@ -305,6 +396,10 @@ if BUILD_ID == supported_build then
 		local option_ok, option_error = pcall(install_greed_option)
 		if not option_ok then
 			print("Skip Greed Intro option unavailable: " .. tostring(option_error))
+		end
+		local scoreboard_ok, scoreboard_error = pcall(install_scoreboard_screen)
+		if not scoreboard_ok then
+			print("Scoreboards screen fixes unavailable: " .. tostring(scoreboard_error))
 		end
 		print("Ultrasigma's Unnoficial Patch enabled for " .. BUILD_ID)
 		return display(...)
