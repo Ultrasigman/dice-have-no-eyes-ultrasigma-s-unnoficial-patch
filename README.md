@@ -4,8 +4,7 @@ An unofficial patch for Dice Have No Eyes build `2026.11.27-76d72f4`.
 
 - Skip the full Steam `LUCK` leaderboard download in the main menu. Personal results and other leaderboards still sync.
 - On the Scoreboards screen, fetch luck data in pages and skip player-name lookups for this hidden board. The luck average and percentile still use the full set of scores. The full sync can take several seconds when opening Scoreboards.
-- Keep Scoreboards loading until each leaderboard lookup has queued its score requests and those requests have finished.
-- Keep the Scoreboards back button available during loading. Show unavailable luck statistics when Steam does not return the required data.
+- Show saved Scoreboards immediately and refresh in the background. A failed refresh keeps the last valid rows and luck statistics. The back button and table navigation work during refresh.
 - Schedule fixed updates using the time remaining to the next tick and restore the saved VSync setting at launch.
 - Reuse render targets and cached fonts when resizing the window or toggling VSync at the same internal resolution and UI scale.
 - Enable **Skip Greed Intro** under **Options → Accessibility** to go straight to the main menu on future launches after completing the original intro. The option defaults to off. Greed Intro remains playable from its Scoreboards page.
@@ -18,3 +17,5 @@ Close the game. If upgrading from **Menu Stutter Fix**, remove its `src/sync_sco
 - **Steam Deck / Proton** `steamapps/compatdata/4535880/pfx/drive_c/users/steamuser/AppData/Roaming/dice_have_no_eyes/` in your Steam library
 
 Remove `src/display.lua` from the save folder while the game is closed to uninstall. Unsupported game builds use the original display module.
+
+Scoreboards caches are stored per Steam account in `ultrasigma-scoreboards/` in the save folder. Removing that directory clears cached leaderboards.

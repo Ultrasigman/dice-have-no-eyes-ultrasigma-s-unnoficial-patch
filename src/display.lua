@@ -137,7 +137,7 @@ local function patch_main_loop(source)
 	return patch_once(source, "\t\t\tlocal start_of_loop = love.timer.getTime()\n", "")
 end
 
-local function download_global(kernel, board, handle, count, cancelled, receive)
+local function download_global(kernel, board, handle, count, cancelled, summarize, receive)
 	local user_stats = STEAM.userStats
 	if board.steam_id ~= "LUCK" or not board.fetch_all_data then
 		return user_stats.downloadLeaderboardEntries(handle, "Global", 1, count, receive)
@@ -151,6 +151,7 @@ local function download_global(kernel, board, handle, count, cancelled, receive)
 			if cancelled() then return end
 			local total = attempt == 1 and count or user_stats.getLeaderboardEntryCount(handle)
 			local entries, players = {}, {}
+			local score_sum, score_count = 0, 0
 			local failed = total <= 0
 			local batch_size = page_size * concurrent_pages
 			for batch_first = 1, total, batch_size do
@@ -187,7 +188,15 @@ local function download_global(kernel, board, handle, count, cancelled, receive)
 							break
 						end
 						players[player] = true
-						entries[#entries + 1] = entry
+						if summarize then
+							local score = tonumber(entry.score)
+							if score then
+								score_sum = score_sum + score
+								score_count = score_count + 1
+							end
+						else
+							entries[#entries + 1] = entry
+						end
 					end
 					if failed then break end
 				end
@@ -195,6 +204,9 @@ local function download_global(kernel, board, handle, count, cancelled, receive)
 				async.stall()
 			end
 			if not failed then
+				if summarize and score_count > 0 then
+					return receive(entries, false, {count = score_count, average = score_sum / score_count / STEAM_LUCK_SCALE})
+				end
 				return receive(entries, false)
 			end
 			async.stall()
@@ -205,12 +217,21 @@ end
 
 local function patch_scoreboards(source)
 	source = "local download_global = ...\n" .. source
-	source = patch_once(source, "local function sync_scoreboards(k, callback)\n", [[local function sync_scoreboards(k, callback, cancelled)
+	source = patch_once(source, "local function sync_scoreboards(k, callback)\n", [[local function sync_scoreboards(k, callback, cancelled, on_config)
 	cancelled = cancelled or function() return false end
 ]])
 	local steam_guard = "\tif DELAY_STEAM then return false end\n"
-	source = patch_once(source, steam_guard, steam_guard
+	source = patch_once(source, steam_guard, "\tif DELAY_STEAM and not on_config then return false end\n"
 		.. '\tlocal syncing_title = game_state:in_state("title")\n')
+	local waiting_count = "\tlocal waiting_count = 1\n"
+	source = patch_once(source, waiting_count, [[
+	if on_config then on_config(page_config) end
+	if DELAY_STEAM then
+		if callback then callback(page_config) end
+		return false
+	end
+	local deadline = on_config and love.timer.getTime() + 30 or math.huge
+]] .. waiting_count)
 
 	local find_error = "if err or not data or not data.leaderboardFound then"
 	local find_done = "waiting_done = waiting_done + 1"
@@ -235,14 +256,18 @@ local function patch_scoreboards(source)
 		.. '\n' .. indent .. 'if syncing_title and board.steam_id == "LUCK" then return end' .. request)
 	source = patch_once(source,
 		'STEAM.userStats.downloadLeaderboardEntries(data.steamLeaderboard, "Global", 1, get_count, function(data, err)',
-		"download_global(k, board, data.steamLeaderboard, get_count, cancelled, function(data, err)")
+		"download_global(k, board, data.steamLeaderboard, get_count, cancelled, on_config, function(data, err, luck_summary)")
 	local guarded
 	source, guarded = source:gsub("if err or not data then", "if cancelled() then return end\n" .. indent .. "\tif err or not data then")
 	assert(guarded == 2, "game download callbacks changed")
+	for field, target in pairs({personal_ready = "board.you = mapped_data[1]", global_ready = "board.rows = mapped_data"}) do
+		source = patch_once(source, target, target .. "\n" .. indent .. "\tboard." .. field .. " = true")
+	end
+	source = patch_once(source, "board.global_ready = true", "board.global_ready = true\n" .. indent .. "\tboard.luck_summary = luck_summary")
 	source = patch_once(source, [[while waiting_count ~= waiting_done do
 			async.stall()
 		end
-		if callback then]], [[while not cancelled() and waiting_count ~= waiting_done do
+		if callback then]], [[while not cancelled() and waiting_count ~= waiting_done and love.timer.getTime() < deadline do
 			async.stall()
 		end
 		if callback and not cancelled() then]])
@@ -251,7 +276,163 @@ local function patch_scoreboards(source)
 		'or (board.steam_id == "LUCK" and "" or (STEAM.friends.getFriendPersonaName(v.steamIDUser) or ""):lower()),')
 end
 
+local scoreboard_cache = {}
+local cache_directory = "ultrasigma-scoreboards"
+local cache_magic = "DHNE-SCORES-1\n"
+local cache_limit = 128 * 1024
+
+function scoreboard_cache.account_path()
+	local account = STEAM.user.getSteamID()
+	if not account then return end
+	local id = love.data.encode("string", "hex", love.data.hash("sha256", tostring(account)))
+	return cache_directory .. "/" .. id
+end
+
+local function decode_scoreboard_cache(raw)
+	assert(raw:sub(1, #cache_magic) == cache_magic)
+	local bytes = raw:sub(1, -33)
+	assert(love.data.hash("sha256", bytes) == raw:sub(-32))
+	local unpack_data = love.data.unpack
+	local serial, average, percentile, count, pos = unpack_data("<I4ddI1", bytes, #cache_magic + 1)
+	assert(count <= 16)
+	for _, fraction in ipairs({average, percentile}) do
+		assert(fraction == -1 or (fraction >= 0 and fraction <= 1))
+	end
+	local cache = {serial = serial, boards = {}}
+	if average >= 0 then cache.average = average end
+	if percentile >= 0 then cache.percentile = percentile end
+
+	local utf8_len = require("utf8").len
+	local function read_row()
+		local player, score
+		player, score, pos = unpack_data("<s2s2", bytes, pos)
+		assert(#player <= 1024 and #score <= 1024 and utf8_len(player) and utf8_len(score))
+		return {player, score}
+	end
+	for _ = 1, count do
+		local id, rows, personal
+		id, rows, personal, pos = unpack_data("<s1I1I1", bytes, pos)
+		assert(id:match("^[A-Z_]+$") and not cache.boards[id])
+		assert((rows <= 16 or rows == 255) and personal <= 2)
+		local entry = {}
+		if rows ~= 255 then
+			entry.rows = {}
+			for i = 1, rows do entry.rows[i] = read_row() end
+		end
+		if personal == 1 then entry.you = false end
+		if personal == 2 then entry.you = read_row() end
+		cache.boards[id] = entry
+	end
+	assert(pos == #bytes + 1)
+	return cache
+end
+
+local function encode_scoreboard_cache(cache, serial)
+	local pack = love.data.pack
+	local boards, count = {}, 0
+	for id, entry in pairs(cache.boards) do
+		local rows = entry.rows and #entry.rows or 255
+		local personal = entry.you == nil and 0 or (entry.you and 2 or 1)
+		boards[#boards + 1] = pack("string", "<s1I1I1", id, rows, personal)
+		for _, row in ipairs(entry.rows or {}) do
+			boards[#boards + 1] = pack("string", "<s2s2", row[1], row[2])
+		end
+		if entry.you then
+			boards[#boards + 1] = pack("string", "<s2s2", entry.you[1], entry.you[2])
+		end
+		count = count + 1
+	end
+	local header = pack("string", "<I4ddI1", serial, cache.average or -1, cache.percentile or -1, count)
+	local bytes = cache_magic .. header .. table.concat(boards)
+	return bytes .. love.data.hash("sha256", bytes)
+end
+
+local function cache_file(path, slot)
+	return path .. "." .. slot .. ".bin"
+end
+
+function scoreboard_cache.load(path)
+	if not path then return end
+	local latest
+	for slot = 0, 1 do
+		local raw = love.filesystem.read(cache_file(path, slot), cache_limit + 1)
+		if raw and #raw <= cache_limit then
+			local ok, cache = pcall(decode_scoreboard_cache, raw)
+			if ok and (not latest or latest.serial < cache.serial) then
+				cache.slot = slot
+				latest = cache
+			end
+		end
+	end
+	return latest
+end
+
+function scoreboard_cache.save(path, previous, cache)
+	if not path then return end
+	local serial = previous and previous.serial + 1 or 1
+	local slot = previous and 1 - previous.slot or 0
+	local ok, bytes = pcall(encode_scoreboard_cache, cache, serial)
+	if ok and #bytes <= cache_limit and pcall(decode_scoreboard_cache, bytes) then
+		if love.filesystem.createDirectory(cache_directory)
+			and love.filesystem.write(cache_file(path, slot), bytes)
+		then return end
+	end
+	print("Scoreboards cache could not be saved")
+end
+
+function scoreboard_cache.view(config, snapshot)
+	local view = table.copy(config)
+	view.luck = table.copy(config.luck)
+	view.luck.average, view.luck.percentile = snapshot.average, snapshot.percentile
+	view.boards = {}
+	for i, board in ipairs(config.boards) do
+		local entry = snapshot.boards[board.steam_id]
+		if entry then
+			board = table.copy(board)
+			if entry.rows then board.rows = entry.rows end
+			if entry.you ~= nil then
+				board.you = entry.you
+				local rank = entry.you and entry.you[1]:match("^(%d+)%.")
+				if rank then board.you = {rank .. ". " .. TS("you"), entry.you[2]} end
+			end
+		end
+		view.boards[i] = board
+	end
+	return view
+end
+
+function scoreboard_cache.merge(previous, config)
+	local merged = {boards = {}, average = previous and previous.average, percentile = previous and previous.percentile}
+	local updated, incomplete, retained = false, false, false
+	for _, board in ipairs(config.boards) do
+		updated = updated or board.global_ready or board.personal_ready
+		incomplete = incomplete or not board.global_ready or not board.personal_ready
+		if board.steam_id == "LUCK" then
+			if board.global_ready then
+				merged.average = config.luck.average
+				if board.personal_ready or not merged.average then
+					merged.percentile = config.luck.percentile
+				else
+					retained = retained or merged.percentile ~= nil
+				end
+			else
+				retained = retained or merged.average ~= nil or merged.percentile ~= nil
+			end
+		elseif not board.hidden then
+			local old = previous and previous.boards[board.steam_id]
+			local entry = old and table.copy(old) or {}
+			if board.global_ready then entry.rows = board.rows
+			else retained = retained or entry.rows ~= nil end
+			if board.personal_ready then entry.you = board.you or false
+			else retained = retained or entry.you ~= nil end
+			if entry.rows or entry.you ~= nil then merged.boards[board.steam_id] = entry end
+		end
+	end
+	return merged, updated, incomplete, retained
+end
+
 local function patch_scoreboard_screen(source)
+	source = "local cache = ...\n" .. source
 	local back_start = "\t\t--then make the ui\n"
 	local back = assert(source:match("\t\t%-%-then make the ui\n(.-)\n\n\t\tlocal board_pos = "))
 	source = patch_once(source, back_start .. back .. "\n\n", "")
@@ -266,29 +447,105 @@ local function patch_scoreboard_screen(source)
 	source = patch_once(source, enter, enter .. reset)
 
 	local sync = 'require("src.sync_scoreboards")(self.k, function(page_config)'
-	source = patch_once(source, "\t" .. sync, [[
+	source = patch_once(source, "\t" .. sync .. "\n\t\tself.k:remove(waiting)", [[
 	local kernel = self.k
-	local leaving = false
+	local leaving, finished = false, false
 	local function cancelled()
-		return leaving or self.k ~= kernel or not game_state:in_state("scoreboard")
+		return leaving or finished or self.k ~= kernel or not game_state:in_state("scoreboard")
 	end
-]] .. back .. "\n\n\t" .. sync .. "\n\t\tif cancelled() then return end")
-	source = patch_once(source, "\tend)\nend\n\nfunction state:update(dt)",
-		"\tend, cancelled)\nend\n\nfunction state:update(dt)")
+]] .. back .. [[
 
-	local average = [[if #raw_luck > 0 then
+	local path = cache.account_path()
+	local saved = cache.load(path)
+	local status, update_view
+	kernel:add_from_system("ui", {
+		pos = vec2(display:dimensions_scaled()):smuli(0.52, 0.11),
+		draw = function()
+			if not status then return end
+			local russian = require("locale").get_code() == "ru"
+			local text
+			if status == "refreshing" then
+				text = russian and "Обновление таблиц…" or "Refreshing scores…"
+			elseif status == "saved" then
+				text = russian and "Показаны сохранённые данные" or "Showing saved scores"
+			else
+				text = russian and "Часть данных недоступна" or "Some scores are unavailable"
+			end
+			local alpha = status == "refreshing" and (0.8 + 0.2 * math.sin(TIME() * math.tau)) or 1
+			lg.setColor(0.71, 0.87, 1, alpha)
+			display:set_font("ui", 14)
+			display:print_shadowed(text, -200, 0, 400, "center")
+		end,
+	})
+
+	local function summarize_luck(page_config)]])
+
+	local luck = [[--map any complex data
+
+		--(luck/rolls)
+		local luck_board = functional.find_match(page_config.boards, function(v) return v.steam_id == "LUCK" end)
+		local raw_luck = sequence(functional.map(luck_board.rows, function(v)
+			local n = tonumber(v[2])
+			return n and n / STEAM_LUCK_SCALE or nil
+		end))
+		if #raw_luck > 0 then
 			page_config.luck.average = raw_luck:mean()
-		end]]
-	source = patch_once(source, average, "page_config.luck.average = #raw_luck > 0 and raw_luck:mean() or nil")
-	local percentile = [[if you_idx and #raw_luck > 0 then
+		end
+
+		local you_idx = luck_board.you and tonumber(luck_board.you[1]:split_and_trim(" ")[1])
+		if you_idx and #raw_luck > 0 then
 			page_config.luck.percentile = (you_idx / #raw_luck)
 		else
 			page_config.luck.percentile = 0.5
 		end]]
-	source = patch_once(source, percentile, [[page_config.luck.percentile = nil
-		if you_idx and you_idx >= 1 and you_idx <= #raw_luck then
-			page_config.luck.percentile = you_idx / #raw_luck
+	source = patch_once(source, luck, [[local board = functional.find_match(page_config.boards, function(v) return v.steam_id == "LUCK" end)
+		local summary = board.luck_summary
+		local rank = board.you and tonumber(board.you[1]:match("^(%d+)%."))
+		page_config.luck.average = summary and summary.average
+		page_config.luck.percentile = nil
+		if summary and rank and rank >= 1 and rank <= summary.count then
+			page_config.luck.percentile = rank / summary.count
 		end]])
+	local table_start = "\t\tlocal board_pos = "
+	source = patch_once(source, table_start, [[	end
+
+	local function show_scores(page_config)
+		if update_view then
+			update_view(page_config)
+			return
+		end
+		kernel:remove(waiting)
+]] .. table_start)
+	source = patch_once(source,
+		"local visible_boards = functional.filter(page_config.boards, function(v) return not v.hidden end)",
+		"local visible_boards")
+	local first_board = "\t\tshow_board(state.board_index or 1)"
+	source = patch_once(source, first_board, [[
+		update_view = function(scores)
+			page_config = scores
+			visible_boards = functional.filter(scores.boards, function(v) return not v.hidden end)
+			show_board(state.board_index or 1)
+		end
+		update_view(page_config)]])
+	source = patch_once(source, "\tend)\nend\n\nfunction state:update(dt)", [[	end
+
+	require("src.sync_scoreboards")(kernel, function(page_config)
+		if cancelled() then return end
+		finished = true
+		summarize_luck(page_config)
+		local snapshot, updated, incomplete, retained = cache.merge(saved, page_config)
+		show_scores(cache.view(page_config, snapshot))
+		status = incomplete and (retained and "saved" or "partial") or nil
+		if updated then cache.save(path, saved, snapshot) end
+	end, cancelled, function(config)
+		if saved then
+			show_scores(cache.view(config, saved))
+			status = "refreshing"
+		end
+	end)
+end
+
+function state:update(dt)]])
 
 	local condition = "if luck.rolls > 100 then"
 	source = patch_once(source, condition, [[local russian = require("locale").get_code() == "ru"
@@ -368,7 +625,8 @@ local function install_scoreboard_screen()
 	local name, path = "src.states.scoreboard", "src/states/scoreboard.lua"
 	assert(not package.loaded[name] and not package.preload[name], name .. " is already registered")
 	assert_no_file_override(path)
-	package.preload[name] = compile(patch_scoreboard_screen(game_source(path)), path)
+	local view = compile(patch_scoreboard_screen(game_source(path)), path)
+	package.preload[name] = function() return view(scoreboard_cache) end
 end
 
 local function prepare(stock_display)
