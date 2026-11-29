@@ -90,7 +90,7 @@ end
 local function patch_display(source)
 	source = source:gsub("\r\n", "\n")
 	local read_dark_mode = "\t--read dark mode"
-	return patch_once(source, read_dark_mode, [[
+	source = patch_once(source, read_dark_mode, [[
 	local saved_vsync = SAVE.display.vsync
 	if saved_vsync == 0 or saved_vsync == 1 then
 		self.flags.vsync = saved_vsync
@@ -98,6 +98,28 @@ local function patch_display(source)
 	end
 
 ]] .. read_dark_mode)
+
+	local reset_fonts = "function display:setup_fonts()\n\tself._font_cache = {}"
+	source = patch_once(source, reset_fonts, [[function display:setup_fonts()
+	if not self._font_cache or self._font_cache_scale ~= self.scale or self._font_cache_type ~= self.font_type then
+		self._font_cache = {}
+		self._font_cache_scale = self.scale
+		self._font_cache_type = self.font_type
+	end]])
+
+	local allocate_canvases = "\t--canvases\n\tlocal function screen_cv()"
+	source = patch_once(source, allocate_canvases, [[
+	-- The window can change size without changing the render targets.
+	local dpi_scale = love.window.getDPIScale()
+	if self.current_frame and self._canvas_fullscreen == self.flags.fullscreen and self._canvas_dpi_scale == dpi_scale then
+		local width, height = self.current_frame:getDimensions()
+		if width == self.width and height == self.height then return end
+	end
+	self._canvas_fullscreen = self.flags.fullscreen
+	self._canvas_dpi_scale = dpi_scale
+]] .. allocate_canvases)
+	source = patch_once(source, "_fullscreen = flags._fullscreen", "_fullscreen = flags.fullscreen")
+	return patch_once(source, "_fullscreen ~= flags._fullscreen", "_fullscreen ~= flags.fullscreen")
 end
 
 local function patch_main_loop(source)
@@ -182,9 +204,17 @@ local function patch_scoreboards(source)
 	source = patch_once(source, steam_guard, steam_guard
 		.. '\tlocal syncing_title = game_state:in_state("title")\n')
 
+	local find_error = "if err or not data or not data.leaderboardFound then"
+	local find_done = "waiting_done = waiting_done + 1"
+	local indent = "\t\t\t\t\t"
+	source = patch_once(source, find_done .. "\n" .. indent .. find_error,
+		find_error .. "\n" .. indent .. "\t" .. find_done)
+
 	local request = '\n\t\t\t\t\tprint("requesting best entries for", board.steam_id)'
 	source = patch_once(source, request,
-		'\n\t\t\t\t\tif syncing_title and board.steam_id == "LUCK" then return end' .. request)
+		"\n" .. indent .. "-- Keep the find task pending across both yields while it queues requests."
+		.. "\n" .. indent .. find_done
+		.. '\n' .. indent .. 'if syncing_title and board.steam_id == "LUCK" then return end' .. request)
 	source = patch_once(source,
 		'STEAM.userStats.downloadLeaderboardEntries(data.steamLeaderboard, "Global", 1, get_count, function(data, err)',
 		"download_global(k, board, data.steamLeaderboard, get_count, function(data, err)")
