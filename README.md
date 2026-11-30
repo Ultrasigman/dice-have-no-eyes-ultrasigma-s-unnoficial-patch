@@ -15,6 +15,7 @@ An unofficial patch for Dice Have No Eyes build `2026.11.27-76d72f4`.
 - Reuse the background and connection canvases while panning the Star Guts tree, including with Star Guts Pool.
 - Aim coin flips toward the center during a run and restore saved Cycle and Impatient effects when continuing a run.
 - Leave more room between coins on the board, so each coin is easier to click after a flip.
+- Keep the hand score, multiplier, and pending bank amount inside their HUD panels on a single line. Use compact notation when a large value needs it.
 
 ## Install
 

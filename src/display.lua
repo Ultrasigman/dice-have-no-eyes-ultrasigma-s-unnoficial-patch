@@ -110,6 +110,29 @@ local function patch_display(source)
 	source = patch_once(source, "size = size * (font_cfg.size_adjust or 1)",
 		"size = math.floor(size * (font_cfg.size_adjust or 1))")
 
+	source = patch_once(source, [[function display:_font_adjust(cfg)
+	cfg = cfg or self._current_font_cfg
+	--adjust scale
+	lg.scale(1/self.print_scale)
+	--do y offset if required
+	if cfg and display.DO_Y_ADJUST then
+		local y_adjust = cfg.y_adjust_locale and cfg.y_adjust_locale[self._current_font_code or require("locale").get_code()] or cfg.y_adjust or 0
+		local y = y_adjust * lg.getFont():getHeight()
+		lg.translate(0, y)
+	end
+end]], [[function display:_font_y_offset(cfg)
+	cfg = cfg or self._current_font_cfg
+	if not cfg or not self.DO_Y_ADJUST then return 0 end
+	local y_adjust = cfg.y_adjust_locale and cfg.y_adjust_locale[self._current_font_code or require("locale").get_code()] or cfg.y_adjust or 0
+	return y_adjust * lg.getFont():getHeight()
+end
+
+function display:_font_adjust(cfg)
+	lg.scale(1/self.print_scale)
+	local y = self:_font_y_offset(cfg)
+	if y ~= 0 then lg.translate(0, y) end
+end]])
+
 	local allocate_canvases = "\t--canvases\n\tlocal function screen_cv()"
 	source = patch_once(source, allocate_canvases, [[
 	-- The window can change size without changing the render targets.
@@ -926,7 +949,95 @@ local function patch_coin_merges(source)
 	end]])
 end
 
-local function patch_run_coins(source)
+local function patch_score_hud(source)
+	local bank_button = '\tlocal ui_bank_button = self.k:add_from_system("ui", {'
+	source = patch_once(source, bank_button, [[
+	local max_hud_integer = 1e18 -- Keep the integer formatter within LuaJIT's signed range.
+	local score_gap = 20
+	local score_margin = 8
+
+	local function score_text(value)
+		if math.abs(value) < max_hud_integer then return format_big_number(value) end
+		return ("%g"):format(value)
+	end
+
+	-- Draw from the center of the box using one line at the current font size.
+	local function draw_hud_number(value, text, width, height, shadowed)
+		local font = lg.getFont()
+		local print_scale = display.print_scale
+		local limit = width - 8
+		local text_width = font:getWidth(text) / print_scale
+		if text_width > limit then
+			local compact = ("%.4g"):format(value):gsub("e%+?(-?)0*(%d+)$", "e%1%2")
+			local compact_width = font:getWidth(compact) / print_scale
+			if compact_width < text_width then
+				text, text_width = compact, compact_width
+			end
+		end
+
+		local text_height = (font:getHeight() + (shadowed and 4 or 0)) / print_scale
+		local x = -text_width / 2
+		local y = -text_height / 2 - display:_font_y_offset() / print_scale
+		lg.push()
+		lg.scale(math.min(1, limit / text_width, height / text_height))
+		if shadowed then
+			display:print_shadowed(text, x, y, text_width + 2, "left")
+		else
+			display:print(text, x, y)
+		end
+		lg.pop()
+	end
+
+]] .. bank_button)
+	source = patch_once(source, [[
+			display:print_shadowed(
+				format_big_number(math.floor((self.shown_pending or 0) + 0.5)),
+				0,
+				-font_size/2,
+				self.halfsize.x,
+				"center"
+			)]], [[
+			lg.translate(self.halfsize.x / 2, 0)
+			local value = math.floor((self.shown_pending or 0) + 0.5)
+			draw_hud_number(value, score_text(value), self.halfsize.x, self.halfsize.y * 2, true)]])
+	source = patch_once(source, [[
+			local digit_count_mul = math.max(3, ("%d"):format(self.hand.points):len()) / 3]], [[
+			local digits = math.abs(hand.points) < max_hud_integer and #("%d"):format(hand.points) or 6
+			local digit_count_mul = math.max(3, digits) / 3
+			self.pos:sset(display.width_scaled * 0.5, display.height_scaled * 0.85)]])
+	source = patch_once(source, "):mini(self.maximum_size)", [[
+):mini(self.maximum_size)
+			local available = (display.width_scaled - score_gap) / 2 - score_margin
+			self.box_size.x = math.min(self.box_size.x, available)]])
+	source = patch_once(source, [[
+			local pad = self.pad
+
+			local gap = 20
+			local corner_radius = 5
+
+			local ty = (self.box_size.y - self.font_size) / 2]], [[
+			local corner_radius = 5]])
+	source = patch_once(source, [[
+				{format_big_number(self.hand.points), -1, 0xFF00FFF6},
+				{("%g"):format(self.hand.multiplier), 1, 0xFFC474FC},
+			}) do
+				local msg, direction, text_col = table.unpack3(v)
+				lg.push()
+				lg.translate((self.box_size.x/2 + gap/2) * direction, 0)]], [[
+				{self.hand.points, score_text(self.hand.points), -1, 0xFF00FFF6},
+				{self.hand.multiplier, ("%g"):format(self.hand.multiplier), 1, 0xFFC474FC},
+			}) do
+				local value, msg, direction, text_col = table.unpack4(v)
+				lg.push()
+				lg.translate((self.box_size.x/2 + score_gap/2) * direction, 0)]])
+	return patch_once(source, 'display:printf(msg, 0, ty, self.box_size.x, "center")', [[
+lg.translate(self.box_size.x / 2, self.box_size.y / 2)
+				draw_hud_number(value, msg, self.box_size.x, self.box_size.y)]])
+end
+
+local function patch_run(source)
+	local ok, hud = pcall(patch_score_hud, source)
+	if ok then source = hud else print("Score HUD fix unavailable: " .. tostring(hud)) end
 	source = patch_coin_merges(source)
 	local args = "\t\t\tpos = args.pos or self:coin_spawn_pos(),"
 	source = patch_once(source, args, args .. [[
@@ -1035,7 +1146,7 @@ local function install_coin_fixes()
 	install_module_patches({
 		["src.entities.shop"] = patch_shop_coins,
 		["src.entities.dice_peek"] = patch_coin_peek,
-		["src.states.game"] = patch_run_coins,
+		["src.states.game"] = patch_run,
 	})
 	local ok, err = pcall(install_custom_dice_merge_compat)
 	if not ok then print("Custom Dice merge fix unavailable: " .. tostring(err)) end
