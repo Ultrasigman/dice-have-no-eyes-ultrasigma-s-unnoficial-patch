@@ -1,8 +1,8 @@
 # dice-have-no-eyes-ultrasigma's-unnoficial-patch
 
-An unofficial patch for Dice Have No Eyes build `2026.11.27-76d72f4`.
+An unofficial patch for Dice Have No Eyes build `2026.11.30-aa562bc`.
 
-- Skip the full Steam `LUCK` leaderboard download in the main menu. Personal results and other leaderboards still sync.
+- Keep the main menu's Steam leaderboard sync upload-only. The Scoreboards screen refreshes downloads on demand.
 - On the Scoreboards screen, fetch luck data in pages and skip player-name lookups for this hidden board. The luck average and percentile still use the full set of scores. The full sync can take several seconds when opening Scoreboards.
 - Show saved Scoreboards immediately and refresh in the background. A failed refresh keeps the last valid rows and luck statistics. The back button and table navigation work during refresh.
 - Schedule fixed updates using the time remaining to the next tick and restore the saved VSync setting at launch.
@@ -16,6 +16,7 @@ An unofficial patch for Dice Have No Eyes build `2026.11.27-76d72f4`.
 - Aim coin flips toward the center during a run and restore saved Cycle and Impatient effects when continuing a run.
 - Leave more room between coins on the board, so each coin is easier to click after a flip.
 - Keep the hand score, multiplier, and pending bank amount inside their HUD panels on a single line. Use compact notation when a large value needs it.
+- Limit the particles and star pickups spawned by BANK while preserving the exact banking and overshoot rewards.
 
 ## Install
 
