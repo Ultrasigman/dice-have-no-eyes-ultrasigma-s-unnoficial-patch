@@ -5,7 +5,7 @@ An unofficial patch for Dice Have No Eyes build `2026.11.30-aa562bc`.
 - Keep the main menu's Steam leaderboard sync upload-only. The Scoreboards screen refreshes downloads on demand.
 - On the Scoreboards screen, fetch luck data in pages and skip player-name lookups for this hidden board. The luck average and percentile still use the full set of scores. The full sync can take several seconds when opening Scoreboards.
 - Show saved Scoreboards immediately and refresh in the background. A failed refresh keeps the last valid rows and luck statistics. The back button and table navigation work during refresh.
-- Show Steam nicknames with Thai letters, decorative symbols, and supported emoji using Scoreboards-only fallback fonts. Missing glyphs display as `?` while ranks and scores stay readable.
+- Show Steam nicknames with Chinese, Japanese, Korean and Thai characters, decorative symbols, and supported emoji using Scoreboards-only fallback fonts. Load the larger fonts in the background. Missing glyphs display as `?`.
 - Schedule fixed updates using the time remaining to the next tick and restore the saved VSync setting at launch.
 - Reuse render targets and cached fonts when resizing the window or toggling VSync at the same internal resolution and UI scale.
 - Reuse the actual pixel sizes of animated fonts, and cap star pickup effects per frame. Tape Worm still trades one gold star for 500 pink stars and shares a cap of 32 decorative pickups across repeated feeds. This also works with Star Guts Pool.
