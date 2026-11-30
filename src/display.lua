@@ -843,8 +843,9 @@ local function patch_run_coins(source)
 	source = patch_once(source, radii, radii .. [[
 					-- Keep each coin's center outside its neighbor's click radius.
 					if a.coin and b.coin and not (a._merging or b._merging) then
-						a_rad = a.coin.value == 5 and 20 or 17
-						b_rad = b.coin.value == 5 and 20 or 17
+						local small_coin_rad = (a.coin.value == 1 and b.coin.value == 1) and 18.5 or 17
+						a_rad = a.coin.value == 5 and 20 or small_coin_rad
+						b_rad = b.coin.value == 5 and 20 or small_coin_rad
 					end]])
 	local restore = "\t\t\t--set side if not-null"
 	return patch_once(source, restore, [[
