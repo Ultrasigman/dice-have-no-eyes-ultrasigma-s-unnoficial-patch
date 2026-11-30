@@ -247,8 +247,7 @@ local function patch_scoreboards(source)
 	cancelled = cancelled or function() return false end
 ]])
 	local steam_guard = "\tif DELAY_STEAM then return false end\n"
-	source = patch_once(source, steam_guard, "\tif DELAY_STEAM and not on_config then return false end\n"
-		.. '\tlocal syncing_title = game_state:in_state("title")\n')
+	source = patch_once(source, steam_guard, "\tif DELAY_STEAM and not on_config then return false end\n")
 	local waiting_count = "\tlocal waiting_count = 1\n"
 	source = patch_once(source, waiting_count, [[
 	if on_config then on_config(page_config) end
@@ -282,8 +281,7 @@ local function patch_scoreboards(source)
 	source = patch_once(source, request,
 		"\n" .. indent .. "if cancelled() then return end"
 		.. "\n" .. indent .. "-- Keep the find task pending across both yields while it queues requests."
-		.. "\n" .. indent .. find_done
-		.. '\n' .. indent .. 'if syncing_title and board.steam_id == "LUCK" then return end' .. request)
+		.. "\n" .. indent .. find_done .. request)
 	source = patch_once(source,
 		'STEAM.userStats.downloadLeaderboardEntries(data.steamLeaderboard, "Global", 1, get_count, function(data, err)',
 		"download_global(k, board, data.steamLeaderboard, get_count, cancelled, on_config, function(data, err, luck_summary)")
@@ -463,26 +461,28 @@ end
 
 local function patch_scoreboard_screen(source)
 	source = "local cache = ...\n" .. source
-	local back = assert(source:match('(\tlocal backnext_size = .-)\n\n\trequire%("src.sync_scoreboards"%)'))
-	source = patch_once(source, back .. "\n\n", "")
-	back = patch_once(back, 'state.target = "title"', [[if leaving then return end
-			leaving = true
-			state.target = "title"]])
-
 	local reset = "\tstate.target = false\n\tstate.transition = false\n"
 	source = patch_once(source, "\n" .. reset, "")
 	local enter = "function state:enter()\n"
 	source = patch_once(source, enter, enter .. reset)
 
-	local sync = 'require("src.sync_scoreboards")(self.k, function(page_config)'
-	source = patch_once(source, "\t" .. sync .. "\n\t\tself.k:remove(waiting)", [[
+	local back = "\tlocal backnext_size = "
+	source = patch_once(source, back, [[
 	local kernel = self.k
 	local leaving, finished = false, false
 	local function cancelled()
 		return leaving or finished or self.k ~= kernel or not game_state:in_state("scoreboard")
 	end
-]] .. back .. [[
 
+]] .. back)
+	local back_click = '\n\t\t\tstate.target = "title"\n'
+	source = patch_once(source, back_click, [[
+
+			if leaving then return end
+			leaving = true]] .. back_click)
+
+	local sync = 'require("src.sync_scoreboards")(self.k, function(page_config)'
+	source = patch_once(source, "\t" .. sync .. "\n\t\tself.k:remove(waiting)", [[
 	local path = cache.account_path()
 	local saved = cache.load(path)
 	local status, update_view
@@ -649,12 +649,18 @@ local function assert_no_file_override(path)
 	end
 end
 
-local function install_scoreboard_screen()
-	local name, path = "src.states.scoreboard", "src/states/scoreboard.lua"
-	assert(not package.loaded[name] and not package.preload[name], name .. " is already registered")
-	assert_no_file_override(path)
-	local view = compile(patch_scoreboard_screen(game_source(path)), path)
-	package.preload[name] = function() return view(scoreboard_cache) end
+local function install_scoreboards()
+	local sync_path, view_path = "src/sync_scoreboards.lua", "src/states/scoreboard.lua"
+	local sync_name, view_name = "src.sync_scoreboards", "src.states.scoreboard"
+	for _, name in ipairs({sync_name, view_name}) do
+		assert(not package.loaded[name] and not package.preload[name], name .. " is already registered")
+	end
+	assert_no_file_override(sync_path)
+	assert_no_file_override(view_path)
+	local sync = compile(patch_scoreboards(game_source(sync_path)), sync_path)
+	local view = compile(patch_scoreboard_screen(game_source(view_path)), view_path)
+	package.preload[sync_name] = function() return sync(download_global) end
+	package.preload[view_name] = function() return view(scoreboard_cache) end
 end
 
 local star_budgets = setmetatable({}, {__mode = "k"})
@@ -1038,46 +1044,38 @@ lg.translate(self.box_size.x / 2, self.box_size.y / 2)
 end
 
 local function patch_bank_timeline(source)
-	local start = "\t\t\t\tlocal start = self.points.player"
-	local finish = "\n\n\t\t\t\t--\n\t\t\t\tif self.points.player == self.points.total then"
-	local first = assert(source:find(start, 1, true))
-	local last = assert(source:find(finish, first, true))
-	return patch_once(source, source:sub(first, last - 1), [[
-				local player_start = self.points.player
-				local progress_total = math.max(0, player_target - player_start)
-				local step = math.max(1, math.ceil(progress_total / (SAVE.accessibility.fast_anim and 20 or 240)))
-				local bank_total = self.points.points
-				local splash_freq = math.ceil(math.max(self.points.total / 500, progress_total / 32, 50))
-				local star_interval = math.max(1, math.floor(self.points.total / (20 + k.state.encounter_level * 10)))
-				local first_star = math.floor(player_start / star_interval)
-				local stars = k.state.banked and 0 or math.floor(player_target / star_interval) - first_star
+	local splash_frequency = "local splash_freq = math.ceil(math.max(self.points.total / 500, 50))"
+	source = patch_once(source, splash_frequency, [[local distance = player_target - start
+				local bank_total, moved = self.points.points, 0
+				local splash_freq = math.ceil(math.max(self.points.total / 500, distance / 32, 50))]])
+
+	local interval = "local star_interval = math.max(1, math.floor(k.state.points.total / (20 + k.state.encounter_level * 10)))"
+	source = patch_once(source, interval, interval .. [[
+
+				local first_star = math.floor(start / star_interval)
+				local stars = math.floor(player_target / star_interval) - first_star
 				local visual_stars = math.min(stars, 24)
-				local spawned, represented, moved = 0, 0, 0
-				local spawn_pos
-				-- Each batch advances the timeline and counts the reward thresholds it crossed.
-				while moved < progress_total do
-					local previous = self.points.player
-					moved = math.min(progress_total, moved + step)
-					local current = moved == progress_total and player_target or player_start + moved
-					self.points.player = current
-					self.points.points = bank_total - moved
+				local spawned, represented = 0, 0]])
 
-					if math.floor(current / splash_freq) > math.floor(previous / splash_freq) then
-						particle.splash(k, {
-							count = 1,
-							base = particle.configs.star_pink,
-							config = {
-								pos = self.points:points_to_pos(previous):saddi(-15, -190),
-								pos_offset = {5},
-								vel = {100, self.vel},
-								acc = vec2(0, -100),
-							},
-						})
-					end
+	source = patch_once(source, "local after = math.min(before + chunk, player_target)", [[-- Track movement from the start when a chunk is smaller than the displayed score's precision.
+					moved = math.min(moved + chunk, distance)
+					local after = moved == distance and player_target or start + moved]])
+	source = patch_once(source, "self.points.points = self.points.points - (after - before)",
+		"self.points.points = bank_total - moved")
 
-					if visual_stars > 0 then
-						local earned = math.floor(current / star_interval) - first_star
+	local splash_loop = [[local ppos = self.points:points_to_pos(before):saddi(-25, -40)
+					for _ = 1, math.min(5, math.floor(after / splash_freq) - math.floor(before / splash_freq)) do]]
+	source = patch_once(source, splash_loop, [[if math.floor(after / splash_freq) > math.floor(before / splash_freq) then
+						local ppos = self.points:points_to_pos(before):saddi(-25, -40)]])
+
+	local star_loop = [[if not k.state.banked then
+						local bank_ui = vec2(display:dimensions_scaled()):smuli(0.5, 0.16):saddi(0, 32)
+						local spawn_pos = k.camera:ui_to_world(bank_ui)
+						for _ = 1, math.floor(after / star_interval) - math.floor(before / star_interval) do]]
+	source = patch_once(source, star_loop, [[if not k.state.banked and visual_stars > 0 then
+						local earned = math.floor(after / star_interval) - first_star
 						local visible = math.floor(earned * visual_stars / stars)
+						local spawn_pos
 						while spawned < visible do
 							spawned = spawned + 1
 							local through = math.ceil(spawned * stars / visual_stars)
@@ -1086,59 +1084,43 @@ local function patch_bank_timeline(source)
 							if not spawn_pos then
 								local bank_ui = vec2(display:dimensions_scaled()):smuli(0.5, 0.16):saddi(0, 32)
 								spawn_pos = k.camera:ui_to_world(bank_ui)
-							end
-							local angle = math.pi * 0.5 + (love.math.random() - 0.5) * math.rad(100)
-							star_pickup(k, {
-								pos = spawn_pos:copy(),
-								vel = vec2:polar(math.random_lerp(200, 1000), angle),
-								on_collect = function()
-									k.state.stars_pending = (k.state.stars_pending or 0) + amount
-									k.state.stars_from_banking = (k.state.stars_from_banking or 0) + amount
-								end,
-							})
-						end
-					end
-
-					local pitch = math.lerp(0.8, 2.0, moved / progress_total)
-					audio:play_now(table.pick_random({"roll_click_1", "roll_click_2", "roll_click_3"}), {
-						pitch = {pitch, pitch},
-						volume = {0.5, 0.5},
-					}, true)
-					if moved == progress_total then self.points:clear() end
-					async.stall()
-				end
-				if progress_total == 0 and bank_total > 0 then self.points:clear() end]])
+							end]])
+	local reward = [[k.state.stars_pending = (k.state.stars_pending or 0) + 1
+									k.state.stars_from_banking = (k.state.stars_from_banking or 0) + 1]]
+	return patch_once(source, reward, reward:gsub(" %+ 1", " + amount"))
 end
 
 local function patch_overshoot_stars(source)
-	local start = "\t\t\t\t\t\t\t--cap the amount of stars spawned"
-	local first = assert(source:find(start, 1, true))
-	local last = assert(source:find("\t\t\t\t\t\t\twait_or_button(1.5)", first, true))
-	return patch_once(source, source:sub(first, last - 1), [[
-							local count = math.min(star_overshoot_bonus, 24)
+	local loop = [[local star_overshoot_stars = math.min(star_overshoot_bonus, 200)
+							local star_overshoot_nostars = star_overshoot_bonus - star_overshoot_stars
+							for i = 1, star_overshoot_stars do]]
+	source = patch_once(source, loop, [[local count = math.min(star_overshoot_bonus, 24)
 							local represented = 0
 							for i = 1, count do
 								local through = math.floor(i * star_overshoot_bonus / count)
 								local amount = through - represented
-								represented = through
-								local angle = math.pi * 0.5 + (love.math.random() - 0.5) * math.rad(100)
-								star_pickup(state.k, {
-									pos = spawn_pos:copy(),
-									vel = vec2:polar(math.random_lerp(200, 1000), angle),
-									on_collect = function()
-										state.stars_pending = state.stars_pending + amount
-									end,
-								})
+								represented = through]])
+	local reward = "\n\t\t\t\t\t\t\t\t\t\tstate.stars_pending = state.stars_pending + 1\n"
+	source = patch_once(source, reward, reward:gsub("%+ 1", "+ amount"))
+	return patch_once(source, [[
+							end
+							async.yield()
+							for i = 1, star_overshoot_nostars do
+								state.stars_pending = state.stars_pending + 1
+								if i % 69 == 0 then
+									async.yield()
+								end
+							end]], [[
 								-- Flush the pickups before the reward summary collects them, even with Fast Animations.
 								if i % 4 == 0 or i == count then async.stall() end
-							end
-]])
+							end]])
 end
 
 local function patch_run(source)
 	local ok, hud = pcall(patch_score_hud, source)
 	if ok then source = hud else print("Score HUD fix unavailable: " .. tostring(hud)) end
-	source = patch_overshoot_stars(source)
+	local overshoot_ok, overshoot = pcall(patch_overshoot_stars, source)
+	if overshoot_ok then source = overshoot else print("Overshoot star fix unavailable: " .. tostring(overshoot)) end
 	source = patch_coin_merges(source)
 	local args = "\t\t\tpos = args.pos or self:coin_spawn_pos(),"
 	source = patch_once(source, args, args .. [[
@@ -1269,33 +1251,25 @@ end
 
 local function prepare(stock_display, ...)
 	local loop_path = "lib/soup/main_loop.lua"
-	local boards_path = "src/sync_scoreboards.lua"
-	assert(not package.loaded["src.sync_scoreboards"] and not package.preload["src.sync_scoreboards"],
-		"the scoreboard module is already loaded")
 	assert_no_file_override(loop_path)
-	assert_no_file_override(boards_path)
 	local display = compile(patch_display(stock_display), display_path)
 	local loop = compile(patch_main_loop(game_source(loop_path)), loop_path)
-	local boards = compile(patch_scoreboards(game_source(boards_path)), boards_path)
-	return display(...), loop("lib.soup.main_loop"), boards
+	return display(...), loop("lib.soup.main_loop")
 end
 
 local stock_display = original_entry(display_path)
 if BUILD_ID ~= supported_build then
 	print("Ultrasigma's Unnoficial Patch was tested on " .. supported_build .. ", running on " .. tostring(BUILD_ID))
 end
-local ok, display, loop, boards = pcall(prepare, stock_display, ...)
+local ok, display, loop = pcall(prepare, stock_display, ...)
 if ok then
 	soup.main_loop = loop
 	package.loaded["lib.soup.main_loop"] = loop
-	package.preload["src.sync_scoreboards"] = function()
-		return boards(download_global)
-	end
 	local option_ok, option_error = pcall(install_greed_option)
 	if not option_ok then
 		print("Skip Greed Intro option unavailable: " .. tostring(option_error))
 	end
-	local scoreboard_ok, scoreboard_error = pcall(install_scoreboard_screen)
+	local scoreboard_ok, scoreboard_error = pcall(install_scoreboards)
 	if not scoreboard_ok then
 		print("Scoreboards screen fixes unavailable: " .. tostring(scoreboard_error))
 	end

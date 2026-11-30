@@ -27,4 +27,4 @@ Close the game. If upgrading from **Menu Stutter Fix**, remove its `src/sync_sco
 
 Remove `src/display.lua` from the save folder while the game is closed to uninstall. The original display module is used if patch preparation fails.
 
-Scoreboards caches are stored per Steam account in `ultrasigma-scoreboards/` in the save folder. Removing that directory clears cached leaderboards.
+The Scoreboards screen and sync changes load together. If either is incompatible, the other features of the patch can still load. Scoreboards caches are stored per Steam account in `ultrasigma-scoreboards/` in the save folder. Removing that directory clears cached leaderboards.
