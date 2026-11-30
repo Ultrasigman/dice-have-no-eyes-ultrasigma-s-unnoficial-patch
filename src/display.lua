@@ -724,15 +724,37 @@ local function bind_tape_worm(kernel, node)
 	end
 end
 
-local function install_tape_worm()
+local function reuse_scroll_canvas(source, render, indent)
+	source = patch_once(source, "local cv = love.graphics.newCanvas(" .. render .. ".composite:getDimensions())",
+		"local cv = " .. render .. ".prev")
+	return patch_once(source, render .. ".composite = cv",
+		"cv:setFilter(lg.getDefaultFilter())\n" .. indent
+		.. render .. ".prev, " .. render .. ".composite = " .. render .. ".composite, cv")
+end
+
+local function install_star_guts()
 	local name, path = "src.states.unlock", "src/states/unlock.lua"
 	assert(not package.loaded[name] and not package.preload[name], name .. " is already registered")
 	local fs = love.filesystem
+	local screen = reuse_scroll_canvas(game_source(path), "connection_rendering", "\t\t\t\t")
+	local load_screen
 	if fs.getRealDirectory(path) ~= fs.getSource() then
-		local prefix = assert(fs.read(path, 96))
-		assert(prefix:match("^[^\r\n]+") == "-- Mod Name: Star Guts Pool", path .. " has another override")
+		local pool_source = assert(fs.read(path))
+		assert(pool_source:match("^[^\r\n]+") == "-- Mod Name: Star Guts Pool", path .. " has another override")
+		-- Star Guts Pool reads the stock screen directly from the EXE.
+		local ok, pool = pcall(function()
+			return compile(patch_once(pool_source, "local source = original_file(screen_path)",
+				"local source = select(2, ...) or original_file(screen_path)"), path)
+		end)
+		if ok then
+			load_screen = function(module_name) return pool(module_name, screen) end
+		else
+			print("Star Guts Pool scroll fix unavailable: " .. tostring(pool))
+			load_screen = assert(fs.load(path))
+		end
+	else
+		load_screen = compile(screen, path)
 	end
-	local load_screen = assert(fs.load(path))
 	package.preload[name] = function(...)
 		local state = load_screen(...)
 		local update = state.update
@@ -757,6 +779,14 @@ local function install_tape_worm()
 end
 
 local function patch_shop_coins(source)
+	-- The run handles the payout. Keep the fallback for other shop callers and
+	-- leave the stock payout block available to existing source patches.
+	local payout = "\t\t\tlocal owed = math.max(0, ui_money.total_money)"
+	source = patch_once(source, payout, [[
+			if k.state.current_shop == e then
+				return e:publish("shop_done", e)
+			end
+]] .. payout)
 	local sprite = '\t\t\tlocal s = e:add_from_system("sprite", coin.sprite)'
 	source = patch_once(source, sprite, sprite .. [[
 			if args.ref and args.ref.dice.ghost then
@@ -831,7 +861,73 @@ local function patch_coin_peek(source)
 ]] .. sides)
 end
 
+local function patch_coin_merges(source)
+	local gather = "\tlocal function gather_coins(group)"
+	source = patch_once(source, gather, [[
+	local function is_plain_merge_coin(die)
+		return die.side_values[1] == 1 and die.side_effects[1] == "bust" and die.side_effects[2] == "none"
+			and not (die.cycle or die.impatient or die.ghost or die.gods_dice or die.locked)
+			and (die.score_times or 1) == 1 and (die.score_times_bonus or 0) == 0
+			and #die.block_side == 0
+	end
+
+]] .. gather)
+	local pull = "\t\t\t\tif not v.dice.dead then\n\t\t\t\t\tv.dice.vel:vset(centre)"
+	source = patch_once(source, pull, [[
+				-- A market purchase can remove a coin while the animation is yielding.
+				if v.destroyed or not v.dice or v.dice.dead or v.dice.hp <= 0 then return end
+]] .. pull)
+	local combine = assert(source:match("(function state:combine_coins%(%).-)%s+function state:queue_combine_coins%(%)"))
+	return patch_once(source, combine, [[function state:combine_coins()
+		local combined = false
+		for _, head in ipairs({2, 5}) do
+			local small = head == 2
+			local value = small and 1 or 5
+			local count = small and 5 or 4
+			local function eligible(v)
+				local die = v.dice
+				return v.coin and v.coin.value == value and die and not v.destroyed and not die.dead and die.hp > 0
+					and not die.rolling and not die:points() and die.side_values[2] == head and is_plain_merge_coin(die)
+			end
+			while true do
+				local group = sequence()
+				for _, coin in ipairs(state.player_dice) do
+					if not coin._merging and eligible(coin) then
+						group:push(coin)
+						if #group == count then break end
+					end
+				end
+				if #group < count then break end
+
+				local centre = gather_coins(group)
+				local valid = centre and group:all(function(v)
+					return eligible(v) and state.player_dice:contains(v)
+				end)
+				if valid then
+					for _, coin in ipairs(group) do state:destroy_dice_or_item(coin) end
+					require("src.entities.explosion")(state.k, {
+						pos = centre:copy(),
+						strength = small and 0.8 or 1,
+						screenshake = small and 3 or 4,
+						flash = 0,
+						hop = small and 100 or 150,
+						push = small and 200 or 150,
+					})
+					local result = small and state:add_coin({value = 5, pos = centre, nomerge = true})
+						or state:add_gem(centre)
+					result.dice:text_pop("MERGED")
+					combined = true
+				else
+					for _, coin in ipairs(group) do coin._merging = nil end
+				end
+			end
+		end
+		return combined
+	end]])
+end
+
 local function patch_run_coins(source)
+	source = patch_coin_merges(source)
 	local args = "\t\t\tpos = args.pos or self:coin_spawn_pos(),"
 	source = patch_once(source, args, args .. [[
 			center_roll = true,
@@ -856,15 +952,69 @@ local function patch_run_coins(source)
 ]] .. restore)
 end
 
-local function install_coin_fixes()
+local function install_custom_dice_merge_compat()
+	local name, path = "src.states.load", "src/states/load.lua"
+	local fs = love.filesystem
+	if fs.getRealDirectory(path) == fs.getSource() then return end
+	local source = assert(fs.read(path))
+	if not source:sub(1, 160):find("-- Mod Name: custom-dice-mod", 1, true) then return end
+	assert(not package.loaded[name] and not package.preload[name], name .. " is already registered")
+	local predicate = 'return entity.coin and die.side_values[2] == recipe.coin_head and die.side_effects[2] == "none"'
+	local loader = compile(patch_once(source, predicate, [[local value = recipe.coin_head == 2 and 1 or 5
+			return entity.coin and entity.coin.value == value and die.side_values[2] == recipe.coin_head
+				and is_plain_merge_coin(die)]]), path)
+	table.insert(package.loaders, 2, function(module_name) if module_name == name then return loader end end)
+end
+
+local function patch_tax_audit(source)
+	local debt_buttons = "\t\t\tlocal left_button, right_button"
+	source = patch_once(source, debt_buttons, debt_buttons .. "\n\t\t\tlocal debt_fish_cost")
+	source = patch_once(source, "local DEBT_FISH_COST = 50", "local DEBT_FISH_COST = 50\n\t\t\t\tdebt_fish_cost = DEBT_FISH_COST")
+	local navigation = "\t\t\t-- gamepad nav"
+	return patch_once(source, navigation, [[
+			if has_debt then
+				local function debt_has_no_payment()
+					if debt_fish_cost and (state.fish or 0) >= debt_fish_cost then return false end
+					local yen = 0
+					for _, entity in ipairs(state.player_dice) do
+						if entity.coin then
+							yen = yen + entity.coin.value
+							if yen >= s.bribe_cost then return false end
+						elseif not entity.item then
+							return false
+						end
+					end
+					return true
+				end
+
+				local draw_payment, pay = left_button.draw, left_button.click
+				function left_button:draw()
+					if not debt_has_no_payment() then return draw_payment(self) end
+					if self.hovered then self:hover_anim() end
+					local hw, hh = self.halfsize:unpack()
+					lg.setColor(colour.unpack_argb(0x80FF8C00))
+					lg.rectangle("fill", -hw, -hh, hw*2, hh*2, 3, 3)
+					local font_size = self.hovered and 11 or 10
+					display:set_font("ui", font_size)
+					lg.setColor(1, 1, 1, 1)
+					display:print_shadowed(TS("Take on 2 Debt Dues"), -hw, -font_size/2, hw*2, "center")
+				end
+				function left_button:click()
+					if s.done then return end
+					if not debt_has_no_payment() then return pay(self) end
+					take_dues(2)
+					s.done = true
+				end
+			end
+
+]] .. navigation)
+end
+
+local function install_module_patches(patches)
 	local fs = love.filesystem
 	local read = fs.read
 	local sources, loaders = {}, {}
-	for name, patch in pairs({
-		["src.entities.shop"] = patch_shop_coins,
-		["src.entities.dice_peek"] = patch_coin_peek,
-		["src.states.game"] = patch_run_coins,
-	}) do
+	for name, patch in pairs(patches) do
 		assert(not package.loaded[name] and not package.preload[name], name .. " is already registered")
 		local path = name:gsub("%.", "/") .. ".lua"
 		local source = patch((assert(read(path)):gsub("\r\n", "\n")))
@@ -879,6 +1029,26 @@ local function install_coin_fixes()
 		return read(path, ...)
 	end
 	table.insert(package.loaders, 2, function(name) return loaders[name] end)
+end
+
+local function install_coin_fixes()
+	install_module_patches({
+		["src.entities.shop"] = patch_shop_coins,
+		["src.entities.dice_peek"] = patch_coin_peek,
+		["src.states.game"] = patch_run_coins,
+	})
+	local ok, err = pcall(install_custom_dice_merge_compat)
+	if not ok then print("Custom Dice merge fix unavailable: " .. tostring(err)) end
+end
+
+local function install_star_guts_background()
+	install_module_patches({
+		["src.entities.guts_background"] = function(source) return reuse_scroll_canvas(source, "net", "\t\t") end,
+	})
+end
+
+local function install_tax_audit()
+	install_module_patches({["src.states.tax_audit"] = patch_tax_audit})
 end
 
 local function prepare(stock_display)
@@ -915,13 +1085,21 @@ if BUILD_ID == supported_build then
 		if not pickup_ok then
 			print("Star pickup fixes unavailable: " .. tostring(pickup_error))
 		end
-		local worm_ok, worm_error = pcall(install_tape_worm)
-		if not worm_ok then
-			print("Tape Worm fix unavailable: " .. tostring(worm_error))
+		local guts_ok, guts_error = pcall(install_star_guts)
+		if not guts_ok then
+			print("Star Guts screen fixes unavailable: " .. tostring(guts_error))
+		end
+		local background_ok, background_error = pcall(install_star_guts_background)
+		if not background_ok then
+			print("Star Guts background fix unavailable: " .. tostring(background_error))
 		end
 		local coin_ok, coin_error = pcall(install_coin_fixes)
 		if not coin_ok then
 			print("Coin fixes unavailable: " .. tostring(coin_error))
+		end
+		local tax_ok, tax_error = pcall(install_tax_audit)
+		if not tax_ok then
+			print("Tax Audit fix unavailable: " .. tostring(tax_error))
 		end
 		print("Ultrasigma's Unnoficial Patch enabled for " .. BUILD_ID)
 		return display(...)
