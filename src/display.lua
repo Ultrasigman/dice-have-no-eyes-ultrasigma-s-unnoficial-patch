@@ -1267,7 +1267,7 @@ local function install_bank_timeline()
 	install_module_patches({["src.entities.encounter_timeline"] = patch_bank_timeline})
 end
 
-local function prepare(stock_display)
+local function prepare(stock_display, ...)
 	local loop_path = "lib/soup/main_loop.lua"
 	local boards_path = "src/sync_scoreboards.lua"
 	assert(not package.loaded["src.sync_scoreboards"] and not package.preload["src.sync_scoreboards"],
@@ -1277,53 +1277,54 @@ local function prepare(stock_display)
 	local display = compile(patch_display(stock_display), display_path)
 	local loop = compile(patch_main_loop(game_source(loop_path)), loop_path)
 	local boards = compile(patch_scoreboards(game_source(boards_path)), boards_path)
-	return display, loop("lib.soup.main_loop"), boards
+	return display(...), loop("lib.soup.main_loop"), boards
 end
 
 local stock_display = original_entry(display_path)
-if BUILD_ID == supported_build then
-	local ok, display, loop, boards = pcall(prepare, stock_display)
-	if ok then
-		soup.main_loop = loop
-		package.loaded["lib.soup.main_loop"] = loop
-		package.preload["src.sync_scoreboards"] = function()
-			return boards(download_global)
-		end
-		local option_ok, option_error = pcall(install_greed_option)
-		if not option_ok then
-			print("Skip Greed Intro option unavailable: " .. tostring(option_error))
-		end
-		local scoreboard_ok, scoreboard_error = pcall(install_scoreboard_screen)
-		if not scoreboard_ok then
-			print("Scoreboards screen fixes unavailable: " .. tostring(scoreboard_error))
-		end
-		local pickup_ok, pickup_error = pcall(install_pickup_effects)
-		if not pickup_ok then
-			print("Star pickup fixes unavailable: " .. tostring(pickup_error))
-		end
-		local guts_ok, guts_error = pcall(install_star_guts)
-		if not guts_ok then
-			print("Star Guts screen fixes unavailable: " .. tostring(guts_error))
-		end
-		local background_ok, background_error = pcall(install_star_guts_background)
-		if not background_ok then
-			print("Star Guts background fix unavailable: " .. tostring(background_error))
-		end
-		local coin_ok, coin_error = pcall(install_coin_fixes)
-		if not coin_ok then
-			print("Coin fixes unavailable: " .. tostring(coin_error))
-		end
-		local tax_ok, tax_error = pcall(install_tax_audit)
-		if not tax_ok then
-			print("Tax Audit fix unavailable: " .. tostring(tax_error))
-		end
-		local bank_ok, bank_error = pcall(install_bank_timeline)
-		if not bank_ok then
-			print("Bank timeline fix unavailable: " .. tostring(bank_error))
-		end
-		print("Ultrasigma's Unnoficial Patch enabled for " .. BUILD_ID)
-		return display(...)
-	end
-	print("Ultrasigma's Unnoficial Patch skipped: " .. tostring(display))
+if BUILD_ID ~= supported_build then
+	print("Ultrasigma's Unnoficial Patch was tested on " .. supported_build .. ", running on " .. tostring(BUILD_ID))
 end
+local ok, display, loop, boards = pcall(prepare, stock_display, ...)
+if ok then
+	soup.main_loop = loop
+	package.loaded["lib.soup.main_loop"] = loop
+	package.preload["src.sync_scoreboards"] = function()
+		return boards(download_global)
+	end
+	local option_ok, option_error = pcall(install_greed_option)
+	if not option_ok then
+		print("Skip Greed Intro option unavailable: " .. tostring(option_error))
+	end
+	local scoreboard_ok, scoreboard_error = pcall(install_scoreboard_screen)
+	if not scoreboard_ok then
+		print("Scoreboards screen fixes unavailable: " .. tostring(scoreboard_error))
+	end
+	local pickup_ok, pickup_error = pcall(install_pickup_effects)
+	if not pickup_ok then
+		print("Star pickup fixes unavailable: " .. tostring(pickup_error))
+	end
+	local guts_ok, guts_error = pcall(install_star_guts)
+	if not guts_ok then
+		print("Star Guts screen fixes unavailable: " .. tostring(guts_error))
+	end
+	local background_ok, background_error = pcall(install_star_guts_background)
+	if not background_ok then
+		print("Star Guts background fix unavailable: " .. tostring(background_error))
+	end
+	local coin_ok, coin_error = pcall(install_coin_fixes)
+	if not coin_ok then
+		print("Coin fixes unavailable: " .. tostring(coin_error))
+	end
+	local tax_ok, tax_error = pcall(install_tax_audit)
+	if not tax_ok then
+		print("Tax Audit fix unavailable: " .. tostring(tax_error))
+	end
+	local bank_ok, bank_error = pcall(install_bank_timeline)
+	if not bank_ok then
+		print("Bank timeline fix unavailable: " .. tostring(bank_error))
+	end
+	print("Ultrasigma's Unnoficial Patch enabled for " .. tostring(BUILD_ID))
+	return display
+end
+print("Ultrasigma's Unnoficial Patch skipped: " .. tostring(display))
 return compile(stock_display, display_path)(...)

@@ -25,6 +25,6 @@ Close the game. If upgrading from **Menu Stutter Fix**, remove its `src/sync_sco
 - **Windows** `%APPDATA%\dice_have_no_eyes\`
 - **Steam Deck / Proton** `steamapps/compatdata/4535880/pfx/drive_c/users/steamuser/AppData/Roaming/dice_have_no_eyes/` in your Steam library
 
-Remove `src/display.lua` from the save folder while the game is closed to uninstall. Unsupported game builds use the original display module.
+Remove `src/display.lua` from the save folder while the game is closed to uninstall. The original display module is used if patch preparation fails.
 
 Scoreboards caches are stored per Steam account in `ultrasigma-scoreboards/` in the save folder. Removing that directory clears cached leaderboards.
