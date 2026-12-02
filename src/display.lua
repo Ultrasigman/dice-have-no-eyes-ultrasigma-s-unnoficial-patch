@@ -988,16 +988,18 @@ local function install_star_guts()
 	end
 end
 
-local function coin_effect_count(die)
-	local count = (die.cycle and 1 or 0) + (die.impatient and 1 or 0)
-		+ (die.ghost and 1 or 0) + ((die.score_times or 1) > 1 and 1 or 0)
-	for side, effect in ipairs(die.side_effects or {}) do
-		if effect ~= "none" and (side ~= 1 or effect ~= "bust") then
-			count = count + 1
-		end
-	end
-	return count
-end
+local coin_effect_count_source = [[
+					local function coin_effect_count(die)
+						local count = (die.cycle and 1 or 0) + (die.impatient and 1 or 0)
+							+ (die.ghost and 1 or 0) + ((die.score_times or 1) > 1 and 1 or 0)
+						for side, effect in ipairs(die.side_effects or {}) do
+							if effect ~= "none" and (side ~= 1 or effect ~= "bust") then
+								count = count + 1
+							end
+						end
+						return count
+					end
+]]
 
 local function patch_shop_coins(source)
 	-- The run handles the payout. Keep the fallback for other shop callers and
@@ -1019,6 +1021,7 @@ local function patch_shop_coins(source)
 
 	local first = "\t\t\t\t\tlocal limit = math.abs(ui_money.total_money) + 5"
 	local after = "\n\t\t\t\tend\n\t\t\t\treturn false\n\t\t\tend\n\n\t\t\treturn true"
+	source = patch_once(source, first, coin_effect_count_source .. first)
 	local start = assert(source:find(first, 1, true), "shop payment start changed")
 	local finish = assert(source:find(after, start, true), "shop payment end changed")
 	return patch_once(source, source:sub(start, finish - 1), [[
@@ -1064,7 +1067,7 @@ end
 
 local function patch_fish_market(source)
 	local selection = "\t\t\t\t\tlocal penny = coins:find_match(function(v) return v.coin.value == 1 end)\n\t\t\t\t\tlocal coin = penny or coins[1]"
-	return patch_once(source, selection, [[
+	return patch_once(source, selection, coin_effect_count_source .. [[
 					local coin, effects
 					for _, candidate in ipairs(coins) do
 						local candidate_effects = coin_effect_count(candidate.dice)
