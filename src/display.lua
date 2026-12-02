@@ -988,6 +988,17 @@ local function install_star_guts()
 	end
 end
 
+local function coin_effect_count(die)
+	local count = (die.cycle and 1 or 0) + (die.impatient and 1 or 0)
+		+ (die.ghost and 1 or 0) + ((die.score_times or 1) > 1 and 1 or 0)
+	for side, effect in ipairs(die.side_effects or {}) do
+		if effect ~= "none" and (side ~= 1 or effect ~= "bust") then
+			count = count + 1
+		end
+	end
+	return count
+end
+
 local function patch_shop_coins(source)
 	-- The run handles the payout. Keep the fallback for other shop callers and
 	-- leave the stock payout block available to existing source patches.
@@ -1015,14 +1026,7 @@ local function patch_shop_coins(source)
 						local effect_counts = {}
 						for _, coin in ipairs(our_coins) do
 							local die = coin.coin.ref and coin.coin.ref.dice or coin.coin.config
-							local count = (die.cycle and 1 or 0) + (die.impatient and 1 or 0)
-								+ (die.ghost and 1 or 0) + ((die.score_times or 1) > 1 and 1 or 0)
-							for side, effect in ipairs(die.side_effects or {}) do
-								if effect ~= "none" and (side ~= 1 or effect ~= "bust") then
-									count = count + 1
-								end
-							end
-							effect_counts[coin] = count
+							effect_counts[coin] = coin_effect_count(die)
 						end
 						our_coins:stable_sort(function(a, b)
 							if effect_counts[a] == effect_counts[b] then return a.cost < b.cost end
@@ -1055,6 +1059,19 @@ local function patch_shop_coins(source)
 						chosen.swap_sides = true
 						need_to_pay = need_to_pay + chosen.cost
 						shop_coins:remove_value(chosen)
+					end]])
+end
+
+local function patch_fish_market(source)
+	local selection = "\t\t\t\t\tlocal penny = coins:find_match(function(v) return v.coin.value == 1 end)\n\t\t\t\t\tlocal coin = penny or coins[1]"
+	return patch_once(source, selection, [[
+					local coin, effects
+					for _, candidate in ipairs(coins) do
+						local candidate_effects = coin_effect_count(candidate.dice)
+						if not coin or candidate_effects < effects
+							or (candidate_effects == effects and candidate.coin.value < coin.coin.value) then
+							coin, effects = candidate, candidate_effects
+						end
 					end]])
 end
 
@@ -1410,6 +1427,10 @@ local function install_coin_fixes()
 		["src.entities.dice_peek"] = patch_coin_peek,
 		["src.states.game"] = patch_run,
 	})
+	local fish_ok, fish_error = pcall(function()
+		install_module_patches({["src.states.fish_market"] = patch_fish_market})
+	end)
+	if not fish_ok then print("Fish Market coin selection fix unavailable: " .. tostring(fish_error)) end
 	local ok, err = pcall(install_custom_dice_merge_compat)
 	if not ok then print("Custom Dice merge fix unavailable: " .. tostring(err)) end
 end

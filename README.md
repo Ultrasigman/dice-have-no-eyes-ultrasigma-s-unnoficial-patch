@@ -10,7 +10,7 @@ An unofficial patch for Dice Have No Eyes build `2026.11.30-aa562bc`.
 - Reuse render targets and cached fonts when resizing the window or toggling VSync at the same internal resolution and UI scale.
 - Reuse the actual pixel sizes of animated fonts, and cap star pickup effects per frame. Tape Worm still trades one gold star for 500 pink stars and shares a cap of 32 decorative pickups across repeated feeds. This also works with Star Guts Pool.
 - Enable **Skip Greed Intro** under **Options → Accessibility** to go straight to the main menu on future launches after completing the original intro. The option defaults to off. Greed Intro remains playable from its Scoreboards page.
-- Show coin effects in the shop and in its hover panel. Automatic payment spends ordinary coins first, then coins with the fewest effects. Manual trades still work.
+- Show coin effects in the shop and in its hover panel. Automatic payment and Fish Market purchases spend coins with the fewest effects first, preferring lower-value coins when tied. Manual trades still work.
 - Pay remaining shop change once. At the Fish Market, a purchase can safely interrupt a coin merge. Automatic merging preserves coins with special effects or altered faces.
 - Offer the existing Debt Dues option in Tax Audit when the available payments cannot resolve the encounter.
 - Reuse the background and connection canvases while panning the Star Guts tree, including with Star Guts Pool.
