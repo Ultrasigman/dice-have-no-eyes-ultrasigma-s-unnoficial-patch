@@ -1452,6 +1452,51 @@ local function install_bank_timeline()
 	install_module_patches({["src.entities.encounter_timeline"] = patch_bank_timeline})
 end
 
+local function patch_barnacle_fish(source)
+	local fish_loop = [[
+			local fish_pickup = require("src.entities.fish")
+			for i = 1, interest do
+				fish_pickup(self.state.k, {
+					pos = self.dice.pos:copy():vaddi(vec2:polar(math.random_lerp(0, 40), love.math.random() * math.tau)),
+				})
+			end]]
+	local batched_fish = [[
+			local fish_pickup = require("src.entities.fish")
+			local visual_fish = math.min(interest, 8)
+			for i = 1, visual_fish do
+				fish_pickup(self.state.k, {
+					pos = self.dice.pos:copy():vaddi(vec2:polar(math.random_lerp(0, 40), love.math.random() * math.tau)),
+				})
+			end
+			local batched_count = interest - visual_fish
+			if batched_count > 0 then
+				local state = self.state
+				local batch = state.k:entity()
+				batch:add({
+					elapsed = 0,
+					granted = 0,
+					update = function(self, dt)
+						self.elapsed = self.elapsed + dt
+						-- Spread the bulk payout across the stock pickups' four-to-five-second auto-collect window.
+						local target = math.floor(batched_count * math.clamp01(self.elapsed - 4))
+						local amount = target - self.granted
+						if amount > 0 then
+							state.fish = (state.fish or 0) + amount
+							self.granted = target
+						end
+						if self.elapsed >= 5 then
+							batch:destroy()
+						end
+					end,
+				})
+			end]]
+	return patch_once(source, fish_loop, batched_fish)
+end
+
+local function install_barnacle_fish_batching()
+	install_module_patches({["src.items"] = patch_barnacle_fish})
+end
+
 -- The bundled font subsets are kept in this Lua file for single-file Mod Manager imports.
 --[[
 Copyright 2022 The Noto Project Authors (https://github.com/notofonts/symbols)
@@ -15419,6 +15464,10 @@ if ok then
 	local bank_ok, bank_error = pcall(install_bank_timeline)
 	if not bank_ok then
 		print("Bank timeline fix unavailable: " .. tostring(bank_error))
+	end
+	local fish_batch_ok, fish_batch_error = pcall(install_barnacle_fish_batching)
+	if not fish_batch_ok then
+		print("Barnacle fish batching unavailable: " .. tostring(fish_batch_error))
 	end
 	print("Ultrasigma's Unnoficial Patch enabled for " .. tostring(BUILD_ID))
 	return display

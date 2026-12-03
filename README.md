@@ -18,6 +18,7 @@ An unofficial patch for Dice Have No Eyes build `2026.11.30-aa562bc`.
 - Leave more room between coins on the board, so each coin is easier to click after a flip.
 - Keep the hand score, multiplier, and pending bank amount inside their HUD panels on a single line. Use compact notation when a large value needs it.
 - Limit the particles and star pickups spawned by BANK while preserving the exact banking and overshoot rewards.
+- Batch large Barnacle fish payouts into the existing four-to-five-second pickup window, with at most eight animated fish pickups.
 
 ## Install
 
